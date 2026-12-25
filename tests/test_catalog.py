@@ -1,0 +1,110 @@
+import time
+
+import httpx
+import pytest
+from world import recording, work
+
+from gleeman.catalog import _plain, from_audible, merge
+
+pytestmark = pytest.mark.anyio
+
+
+async def test_one_entry_for_each_book(program, world):
+    world.recordings = [recording("B000000001", "Dracula", "Bram Stoker", 930), recording("B000000002", "Dracula (Unabridged)", "Bram Stoker", 1010),
+                        recording("B000000003", "Dracula's Guest", "Bram Stoker", 60)]
+    world.works = [work("OL1W", "Dracula", "Bram Stoker", 1897), work("OL2W", "The Lair of the White Worm", "Bram Stoker", 1911)]
+    found = await program.catalog.search("dracula")
+    assert [book["title"] for book in found] == ["Dracula", "Dracula's Guest"]
+    assert found[0]["lengths"] == [930, 1010] and found[0]["work"] == "OL1W" and found[0]["year"] == 1897 and found[0]["audiobook"]
+
+
+@pytest.mark.parametrize("more", [
+    {"language": "german"}, {"format_type": "abridged"}, {"content_delivery_type": "PodcastParent"}, {"title": "Summary of Dracula"}, {"subtitle": "A Study Guide"},
+    {"title": "Dracula, Carmilla: 2 Books Collection Set"}, {"content_type": "Performance"},
+])
+async def test_what_is_not_the_book(program, world, more):
+    world.recordings = [recording("B000000001", "Dracula", "Bram Stoker") | more]
+    assert await program.catalog.search("dracula") == []
+
+
+async def test_names_as_people_write_them(program, world):
+    world.recordings = [recording("B000000001", "Dracula", "Bram Stoker ., A. Smith - introduction"), recording("B000000002", "Carmilla", "Sheridan Le Fanu - editor")]
+    assert [(await program.catalog.search(title))[0]["authors"] for title in ("dracula", "carmilla")] == [["Bram Stoker"], ["Sheridan Le Fanu"]]
+
+
+async def test_one_catalogue_is_enough(program, world):
+    world.recordings = [recording("B000000001", "Dracula", "Bram Stoker")]
+    world.broken["openlibrary.org"] = httpx.ConnectError
+    assert [book["title"] for book in await program.catalog.search("dracula")] == ["Dracula"]
+    world.broken["api.audible.com"] = 404
+    with pytest.raises(httpx.HTTPError):
+        await program.catalog.search("emma")
+
+
+async def test_books_nobody_recorded(program, world):
+    world.works = [work("OL2W", "The Lair of the White Worm", "Bram Stoker", 1911)]
+    (found,) = await program.catalog.search("lair of the white worm")
+    assert not found["audiobook"] and found["id"] == "w:OL2W"
+    assert (await program.catalog.book("w:OL2W"))["about"] == "From the library."
+
+
+async def test_search_by_number(program, world):
+    world.works = [work("OL1W", "Dracula", "Bram Stoker", 1897, isbn=["9780141439846"])]
+    assert [book["title"] for book in await program.catalog.search("978-0-14-143984-6")] == ["Dracula"]
+
+
+async def test_initials_without_points(program, world):
+    asked = []
+    program.catalog._recordings = lambda **query: asked.append(query["keywords"]) or _nothing()
+    await program.catalog.search("hg wells time machine")
+    assert asked[0] == "h. g. wells time machine"
+
+
+async def _nothing():
+    return []
+
+
+async def test_a_series_in_reading_order(program, world):
+    parts = [("B000000003", "The Warlord of Mars", "3"), ("B000000001", "A Princess of Mars", "1"), ("B000000002", "The Gods of Mars", "2")]
+    world.recordings = [recording(asin, title, "Edgar Rice Burroughs", series=[{"asin": "B00SERIES1", "title": "Barsoom Series", "sequence": place}]) for asin, title, place in parts]
+    world.recordings.append(recording("B00SERIES1", "Barsoom", "Edgar Rice Burroughs", content_type="Series", relationships=[
+        {"asin": asin, "relationship_to_product": "child", "sequence": place, "sort": place} for asin, _, place in parts]))
+    found = await program.catalog.series("B00SERIES1")
+    assert [(book["number"], book["title"], book["series"]) for book in found] == [("1", "A Princess of Mars", "Barsoom"), ("2", "The Gods of Mars", "Barsoom"), ("3", "The Warlord of Mars", "Barsoom")]
+    assert await program.catalog.series("../../etc") == []
+
+
+async def test_an_author_with_the_announced_books_first(program, world):
+    def rated(number):
+        return {"rating": {"overall_distribution": {"average_rating": 4, "num_ratings": number}}}
+    world.recordings = [recording("B000000001", "Little known", "Ann Lee", **rated(3)), recording("B000000002", "Famous", "Ann Lee", **rated(9000)),
+                        recording("B000000003", "Announced", "Ann Lee", release_date="2099-01-01", **rated(0)), recording("B000000004", "Another", "Ann Leeson")]
+    assert [book["title"] for book in await program.catalog.by_author("Ann Lee")] == ["Announced", "Famous", "Little known"]
+
+
+def test_the_better_known_recording_gives_its_name():
+    def heard(asin, title, ratings, **more):
+        return from_audible(recording(asin, title, "Tana French", rating={"overall_distribution": {"average_rating": 4, "num_ratings": ratings}}, **more))
+    placed = {"series": [{"asin": "B00SERIES2", "title": "Cal Hooper", "sequence": "1"}]}
+    (found,) = merge([heard("B000000001", "Searcher", 100), heard("B000000002", "The Searcher", 9000, subtitle="A Novel", **placed)], [])
+    assert (found["asin"], found["title"], found["subtitle"], found["series"], found["series_id"], found["number"]) == ("B000000002", "The Searcher", "A Novel", "Cal Hooper", "B00SERIES2", "1")
+    (found,) = merge([heard("B000000001", "Searcher", 100, **placed), heard("B000000002", "The Searcher", 9000)], [])
+    assert (found["title"], found["series"], found["number"]) == ("The Searcher", "Cal Hooper", "1")          # the series stays when it names none
+
+
+@pytest.mark.parametrize(("years", "expected"), [((1815, 1790), 1815), ((0, 1964), 0)])
+def test_the_best_known_record_counts(years, expected):
+    def entry(identity, year, **more):
+        return {"id": identity, "asin": "", "work": "", "title": "Emma", "subtitle": "", "authors": ["Jane Austen"], "narrators": [], "series": "", "series_id": "", "number": "", "also": [], "released": "",
+                "year": year, "minutes": 0, "lengths": [], "language": "en", "cover": "", "rating": 0, "ratings": 0, "about": "", "publisher": "", "audiobook": False} | more
+    recording = entry("a:1", 2016, audiobook=True, lengths=[960])
+    known, adapted = entry("w:1", years[0], work="OL1W", readers=1400, editions=2000), entry("w:2", years[1], work="OL2W", readers=1, editions=3, subtitle="Adapted for schools", cover="x")
+    (found,) = merge([recording], [adapted, known])
+    assert (found["id"], found["work"], found["year"], found["subtitle"], found["cover"]) == ("a:1", "OL1W", expected, "", "x")
+
+
+def test_a_description_made_of_brackets_is_read_at_once():
+    """Anybody can edit the descriptions of Open Library."""
+    start = time.monotonic()
+    _plain("<" * 100_000)
+    assert time.monotonic() - start < 5

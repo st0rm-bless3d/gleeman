@@ -1,0 +1,28 @@
+[project]
+name = "gleeman"
+version = "1.0.0"
+description = "Ask for ebooks, audiobooks and comics, and find them on the shelf."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = ["fastapi>=0.118", "uvicorn>=0.37", "httpx>=0.28", "mutagen>=1.47"]
+
+[tool.ruff]
+line-length = 180
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "ASYNC", "S"]
+ignore = ["E501", "SIM105", "SIM117", "SIM905", "S101", "S608", "S603", "S310", "S314", "S324", "S110", "ASYNC109", "ASYNC240", "ASYNC230", "B008"]
+
+[tool.ruff.lint.per-file-ignores]
+"gleeman/__main__.py" = ["S104"]        # it runs in a container
+"tests/*" = ["S", "ASYNC110"]
+
+[tool.mypy]
+packages = ["gleeman"]
+strict = true
+warn_return_any = false
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+addopts = "-q"
+filterwarnings = ["error::RuntimeWarning"]

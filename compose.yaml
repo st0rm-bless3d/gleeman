@@ -1,0 +1,16 @@
+services:
+  gleeman:
+    image: ghcr.io/st0rm-bless3d/gleeman:latest
+    container_name: gleeman
+    restart: unless-stopped
+    user: "1000:1000"                 # the owner of your library
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      TZ: America/New_York
+    ports:
+      - "8270:8270"
+    volumes:
+      - ./gleeman:/data               # its database; must exist and belong to the same user
+      - /path/to/media:/media         # downloads and library together, see "Folders"

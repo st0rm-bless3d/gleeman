@@ -1,5 +1,6 @@
 // The frame: signing in, moving between pages, and the sheet that lies over them.
 import { act, api, h, icon, spinner } from "./lib.js";
+import { stopSample } from "./samples.js";
 import * as books from "./books.js";
 import * as requests from "./requests.js";
 import * as settings from "./settings.js";
@@ -57,6 +58,7 @@ export async function refresh(all = true) {
 }
 
 export function signedOut() {
+  stopSample();
   me = { ...me, user: null };
   stop("page");
   stop("sheet");

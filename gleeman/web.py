@@ -26,6 +26,7 @@ from gleeman.desk import KINDS, OPEN, Desk
 from gleeman.downloaders import NAMES, client
 from gleeman.indexers import Prowlarr, Trouble, trouble
 from gleeman.libraries import Audiobookshelf, CalibreWeb, Shelves
+from gleeman.samples import sample
 from gleeman.store import SESSION_LIFETIME, Store
 from gleeman.words import counted
 
@@ -80,6 +81,7 @@ class Me(BaseModel):
 
 
 class Ask(BaseModel):
+    recording: str = Field("", max_length=40)
     book: str = Field(max_length=40)
     kinds: list[str] = Field(max_length=2)
     again: bool = False
@@ -292,7 +294,7 @@ def create(program: Program, work: bool = True) -> FastAPI:
         asked = [(row, json.loads(row["book"])) for row in rows]
         found = []
         for original in books:
-            book: Book = {**{name: value for name, value in original.items() if name not in ("lengths", "readers", "editions")}, "has": {}, "asked": {}}
+            book: Book = {**{name: value for name, value in original.items() if name not in ("lengths", "readers", "editions", "sample_url", "recordings")}, "has": {}, "asked": {}}
             if book["id"].startswith("c:"):
                 have, total = comics.here.get(book["id"], (0, 0))
                 if row := next((row for row, _ in asked if row["key"] == book["id"]), None):
@@ -308,6 +310,10 @@ def create(program: Program, work: bool = True) -> FastAPI:
                     row = next((row for row, other in asked if row["kind"] == kind and (row["key"] == key or same_work(book, other))), None)
                     if row:
                         book["asked"][kind] = {name: row[name] for name in ("id", "state", "progress", "mine")}
+                        if kind == "audiobook":
+                            book["asked"][kind]["recording"] = json.loads(row["book"]).get("recording")
+            if len(original.get("recordings", [])) > 1:
+                book["recordings"] = [{key: value for key, value in edition.items() if key != "sample_url"} for edition in original["recordings"]]
             found.append(book)
         return found
 
@@ -339,7 +345,7 @@ def create(program: Program, work: bool = True) -> FastAPI:
 
     @app.get("/api/book/{identity}")
     async def book(user: Member, identity: str) -> Book:
-        found = store.recall("book:" + identity) if identity.startswith("c:") else await catalog.book(identity)
+        found = store.recall("book:" + identity) if identity.startswith("c:") else await catalog.details(identity)
         if found is None:
             raise HTTPException(404, "This book is unknown.")
         await shelves.ready()
@@ -353,6 +359,10 @@ def create(program: Program, work: bool = True) -> FastAPI:
             return dress(await comics.search(q), user)
         except (httpx.HTTPError, ValueError, KeyError) as error:
             raise trouble("Mylar3", error) from None
+
+    @app.get("/api/sample/{identity}")
+    async def listen(_: Member, identity: str, request: Request) -> Response:
+        return await sample(catalog, identity, request)
 
     @app.get("/api/cover/{identity}")
     async def cover(_: Member, identity: str) -> Response:
@@ -376,7 +386,7 @@ def create(program: Program, work: bool = True) -> FastAPI:
         book = json.loads(row["book"])
         readers = store.all("SELECT u.id, u.name FROM readers r JOIN users u ON u.id = r.user WHERE r.request = ? ORDER BY r.created", row["id"])
         return {**{name: row[name] for name in ("id", "kind", "title", "author", "state", "note", "progress", "created", "changed", "finished", "link")},
-                "next": row["next"] if row["state"] in ("missing", "wanted") else 0, "book": book["id"], "cover": bool(book.get("cover")), "series": book.get("series") or "", "number": book.get("number") or "",
+                "next": row["next"] if row["state"] in ("missing", "wanted") else 0, "book": book["id"], "narrators": book.get("narrators") if row["kind"] == "audiobook" and book.get("recording") else [], "cover": bool(book.get("cover")), "series": book.get("series") or "", "number": book.get("number") or "",
                 "mine": any(reader["id"] == user["id"] for reader in readers), "readers": [reader["name"] for reader in readers] if user["role"] == "admin" else []}
 
     def allowed(number: int, user: User) -> dict[str, Any]:
@@ -400,6 +410,12 @@ def create(program: Program, work: bool = True) -> FastAPI:
             raise HTTPException(404, "This book is unknown.")
         if body.book.startswith("c:"):
             return [listed(await comics.ask(who, found), user)]
+        if body.recording:
+            choice = next((entry for entry in found.get("recordings", []) if entry["id"] == body.recording), None)
+            if not choice or "audiobook" not in body.kinds or len(found["recordings"]) < 2:
+                raise Wrong("This recording is unavailable. Open the book again.")
+            found = dict(found)
+            found.update(recording=choice["id"], narrators=choice["narrators"], minutes=choice["minutes"], dramatized=choice["dramatized"])
         rows = await desk.ask(who, found, body.kinds or ["ebook"], body.again and user["role"] == "admin")
         return [listed(row, user) for row in rows]
 

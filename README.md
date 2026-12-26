@@ -15,6 +15,12 @@ Book requests for a household: ebooks, audiobooks and comics.
 
 ![Book, requests and refused releases](docs/phone.webp)
 
+## New in 1.1.0
+
+Tap play on a cover to hear the narrator. Open the book to compare recordings and ask for the one you like. Gleeman looks for that narrator and checks the running time after download. It streams the sample through your server without saving it. If Audible has no sample, pressing play searches Apple for a matching preview.
+
+![Choosing a narrator on a phone](docs/sample.webp)
+
 ## Changes in 1.0.2
 
 - Numbered collections match ordinals and digits. Catalog results, manual selection and ebook checks keep volumes apart.

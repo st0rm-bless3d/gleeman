@@ -18,6 +18,8 @@ from world import MB, Offer, recording
 
 from gleeman import importer
 from gleeman.config import Wrong
+from gleeman.desk import wanted_of
+from gleeman.releases import Release, rank
 
 pytestmark = pytest.mark.anyio
 WORLDS = {"id": "a:B000000001", "title": "The War of the Worlds", "subtitle": "", "authors": ["H. G. Wells"], "narrators": ["A. Reader"], "series": "", "number": "", "also": [], "minutes": 391,
@@ -233,6 +235,39 @@ async def test_two_people_want_the_same_book(program, world, ada, bob):
     world.finish()
     await turn(program)
     assert sorted(message["topic"] for message in world.messages) == ["ada", "bob"]
+
+
+async def test_a_reader_chooses_a_recording(program, world, ada, bob):
+    title = "Harbor on the Moon"
+    book = {"id": "a:B000000001", "title": title, "authors": ["Alma Quill"], "narrators": ["Ivo Starling"], "minutes": 360, "lengths": [300, 360],
+            "recording": "a:B000000002", "recordings": [{"id": "a:B000000001", "narrators": ["Nora Bell"], "minutes": 300},
+                                                        {"id": "a:B000000002", "narrators": ["Ivo Starling"], "minutes": 360}]}
+    unnamed = f"Alma Quill - {title} M4B"
+    right = f"{unnamed} (read by Ivo Starling)"
+    wrong = f"{unnamed} (read by Nora Bell)"
+    releases = [Release(name, 175 * MB, "usenet") for name in (unnamed, wrong, right)]
+    chosen = wanted_of("audiobook", book, "en")
+    preferred, unknown, refused = rank(releases, chosen)
+    assert preferred.release.name == right and preferred.fits
+    assert unknown.release.name == unnamed and unknown.fits
+    assert refused.release.name == wrong and refused.reason == "another narrator"
+    assert all(result.fits for result in rank(releases, wanted_of("audiobook", book | {"recording": ""}, "en")))
+    drama = Release(f"{unnamed} (Dramatized)", 175 * MB, "usenet")
+    assert rank([drama], wanted_of("audiobook", book | {"dramatized": True}, "en"))[0].fits
+
+    await program.desk.ask(ada, book, ["audiobook"])
+    with pytest.raises(Wrong, match="another recording"):
+        await program.desk.ask(bob, book | {"recording": "a:B000000001"}, ["audiobook"])
+    world.offers = [Offer(right, 175 * MB, lambda folder: media.mp3(folder / "Nora Bell.mp3", 360)),
+                    Offer(unnamed, 175 * MB, lambda folder: media.mp3(folder / "book.mp3", 300))]
+    await turn(program)
+    world.finish()
+    await turn(program)
+    assert program.store.value("SELECT reason FROM refused") == "another narrator"
+    await turn(program)
+    world.finish()
+    await turn(program)
+    assert "it lasts 5.0 hours and the book 6.0 hours" in program.store.value("SELECT reason FROM refused WHERE name = ?", unnamed)
 
 
 async def test_the_limit_for_members(program, bob):

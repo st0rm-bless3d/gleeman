@@ -7,6 +7,7 @@ from conftest import turn
 from test_desk import EMMA, GOOD, WORLDS
 from world import recording
 
+from gleeman.libraries import Owned
 from gleeman.web import create
 
 pytestmark = pytest.mark.anyio
@@ -32,7 +33,7 @@ async def member(program, page):
 # Who asks
 
 async def test_the_first_visit(page):
-    assert (await page.get("/api/me")).json() == {"name": "Gleeman", "version": "1.1.0", "first": True, "user": None}
+    assert (await page.get("/api/me")).json() == {"name": "Gleeman", "version": "1.2.0", "first": True, "user": None}
     cookie = (await sign_in(page)).headers["set-cookie"].lower()
     assert "httponly" in cookie and "samesite=lax" in cookie and "secure" not in cookie
     assert (await page.get("/api/me")).json()["user"]["role"] == "admin"
@@ -506,6 +507,35 @@ async def test_filed_covers_follow_the_same_rules_as_page_covers(program, monkey
         assert calls == ["m.media-amazon.com"]
 
 
+async def test_news_for_a_reader_requires_the_administrators_key(program, page, member, world, monkeypatch):
+    from datetime import date
+
+    world.recordings = [recording("B000000123", "Small Waves", "Ann Lee", release_date=date.today().isoformat(), sample_url="https://samples.audible.com/book.mp3")]
+    answer = await member.post("/api/follows", json={"what": "narrator", "name": "A. Reader"})
+    assert answer.status_code == 200
+    assert (await member.get("/api/follows")).json()[0]["kinds"] == []
+    assert (await page.get("/api/news")).json() == []
+    assert (await member.get("/api/news?reader=ada")).status_code == 403
+    assert (await page.get("/api/news?reader=bob")).status_code == 403
+    key = (await page.post("/api/keys", json={"name": "shelf"})).json()["key"]
+    page.cookies.clear()
+    headers = {"X-Api-Key": key}
+    assert (await page.get("/api/news?reader=nobody", headers=headers)).status_code == 404
+    world.calls.clear()
+    answer = await page.get("/api/news?reader=bob&limit=1", headers=headers)
+    assert not world.calls
+    assert answer.json() == (await member.get("/api/news")).json() == [
+        {"id": "a:B000000123", "title": "Small Waves", "authors": ["Ann Lee"], "narrators": ["A. Reader"], "released": date.today().isoformat(),
+         "cover": "/api/cover/a:B000000123", "sample": True, "has": {}, "asked": {}, "because": {"what": "narrator", "name": "A. Reader"}}]
+    assert (await page.get("/api/cover/a:B000000123", headers=headers)).status_code == 200
+    monkeypatch.setattr(world, "_samples_audible_com", lambda *_: httpx.Response(200, content=b"abc", headers={"Content-Type": "audio/mpeg"}), raising=False)
+    assert (await page.get("/api/sample/a:B000000123", headers=headers)).content == b"abc"
+    assert (await page.get("/api/news?reader=bob", headers={"X-Api-Key": "invalid"})).status_code == 401
+    program.shelves.books = [Owned("ebook", "test", "Small Waves", ("Ann Lee",))]
+    program.shelves.by_word, program.shelves.by_asin = program.shelves._index(program.shelves.books)
+    assert (await member.get("/api/news")).json() == []
+
+
 async def test_new_search_cancels_the_old_catalogue_request(program, page, monkeypatch):
     await sign_in(page)
     started, stopped = asyncio.Event(), asyncio.Event()
@@ -524,7 +554,6 @@ async def test_new_search_cancels_the_old_catalogue_request(program, page, monke
     await asyncio.wait_for(started.wait(), 2)
     assert (await page.get("/api/search/full?q=fast")).status_code == 200
     assert (await old).status_code == 409 and stopped.is_set()
-
 
 async def test_typeahead_reuses_an_answer_and_limits_catalogue_calls(program, page, member, world):
     world.recordings = [recording("B000000004", "Little Sky", "Mia Rain")]

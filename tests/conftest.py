@@ -41,7 +41,7 @@ def anyio_backend() -> str:
 @pytest.fixture
 def clock(monkeypatch: pytest.MonkeyPatch) -> Clock:
     clock = Clock()
-    for name in ("accounts", "comics", "desk", "indexers", "libraries", "store"):
+    for name in ("accounts", "comics", "desk", "indexers", "libraries", "news", "store"):
         monkeypatch.setattr(importlib.import_module(f"gleeman.{name}"), "time", clock)
     return clock
 

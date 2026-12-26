@@ -123,10 +123,10 @@ export function following() {
   const box = h("div", { class: "list" });
   const load = async () => {
     const rows = await api("follows");
-    box.replaceChildren(...(rows.length ? rows.map((row) => h("div", { class: "request" }, icon(row.what === "author" ? "user" : "library"), h("div", { class: "grow" },
-      h("a", { href: row.what === "author" ? `#/author/${encodeURIComponent(row.name)}` : `#/series/${row.key}?name=${encodeURIComponent(row.name)}` }, h("strong", {}, row.name)),
-      h("span", { class: "dim" }, `${row.what === "author" ? "Author" : "Series"}, ${row.kinds.map((kind) => `${KINDS[kind].one}s`).join(" and ")}`)),
-    button("Stop", async () => { await api(`follows/${row.id}`, undefined, "DELETE"); await load(); }, { name: "x", label: `Stop following ${row.name}` }))) : [empty("bookmark", "You follow nobody yet", "Open an author or a series and press Follow. New books are then asked for by themselves.")]));
+    box.replaceChildren(...(rows.length ? rows.map((row) => h("div", { class: "request" }, icon(row.what === "narrator" ? "headphones" : row.what === "author" ? "user" : "library"), h("div", { class: "grow" },
+      h("a", { href: row.what !== "series" ? `#/${row.what}/${encodeURIComponent(row.name)}` : `#/series/${row.key}?name=${encodeURIComponent(row.name)}` }, h("strong", {}, row.name)),
+      h("span", { class: "dim" }, row.what === "narrator" ? "Narrator · Release alerts" : `${row.what === "author" ? "Author" : "Series"} · Request ${row.kinds.map((kind) => `${KINDS[kind].one}s`).join(" and ")}`)),
+    button("Stop", async () => { await api(`follows/${row.id}`, undefined, "DELETE"); await load(); }, { name: "x", label: `Stop following ${row.name}` }))) : [empty("bookmark", "You follow nobody yet", "Follow an author or series for books, or a narrator for release alerts.")]));
   };
   return h("section", { class: "page narrow" }, h("h1", {}, "Following"), later(load(), () => box));
 }

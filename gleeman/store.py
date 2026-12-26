@@ -47,7 +47,11 @@ CREATE INDEX events_request ON events(request, id);
 CREATE TABLE cache(key TEXT PRIMARY KEY, value TEXT NOT NULL, until REAL NOT NULL) WITHOUT ROWID;
 """
 # Each entry brings a database from the version before it to the next one.
-UPGRADES: list[str] = [SCHEMA]
+UPGRADES: list[str] = [SCHEMA, """
+CREATE TABLE news(
+  follow INTEGER NOT NULL REFERENCES follows ON DELETE CASCADE, identity TEXT NOT NULL, released TEXT NOT NULL, book TEXT NOT NULL,
+  PRIMARY KEY(follow, identity)) WITHOUT ROWID;
+"""]
 
 
 class Store:

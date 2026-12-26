@@ -7,7 +7,7 @@ import * as settings from "./settings.js";
 
 export let me = null;
 const root = document.getElementById("app");
-const PAGES = { "": books.discover, author: books.author, series: books.series, requests: requests.requests, following: requests.following, settings: settings.settings, account: settings.account };
+const PAGES = { "": books.discover, author: books.author, narrator: books.narrator, series: books.series, requests: requests.requests, following: requests.following, settings: settings.settings, account: settings.account };
 let drawn = "";         // the page under the sheet, so that opening a sheet does not draw it again
 let timers = { page: [], sheet: [] };
 let layer = "page";
@@ -86,7 +86,7 @@ function draw() {
     if (content !== main.firstChild) main.replaceChildren(content);
     document.title = [main.querySelector("h1")?.textContent, me.name].filter(Boolean).join(" · ");
     if (!again) scrollTo(0, 0);
-    document.querySelectorAll("[data-page]").forEach((link) => (link.dataset.page === (parts[0] in { author: 1, series: 1 } ? "" : parts[0]) ? link.setAttribute("aria-current", "page") : link.removeAttribute("aria-current")));
+    document.querySelectorAll("[data-page]").forEach((link) => (link.dataset.page === (parts[0] in { author: 1, narrator: 1, series: 1 } ? "" : parts[0]) ? link.setAttribute("aria-current", "page") : link.removeAttribute("aria-current")));
     const field = document.querySelector("#search input");
     const value = parts[0] === "" ? (rest.q ?? "") : "";
     if (field.value.trim() !== value && !(document.activeElement === field && field.value.trim().length === 1 && !value)) field.value = value;

@@ -4,6 +4,7 @@ import asyncio
 import os
 import re
 from contextlib import asynccontextmanager
+from datetime import date
 
 import httpx
 import pytest
@@ -288,6 +289,46 @@ async def test_listen_and_choose_a_recording_on_a_phone(world, visit, monkeypatc
         await bob.press("Close")
         await bob.press("Requests", "link")
         await bob.sees("The Glass Tide", "Evan North")
+
+
+@pytest.mark.parametrize("size", [PHONE | {"color_scheme": "light"}, COMPUTER | {"color_scheme": "dark"}], ids=["phone-light", "computer-dark"])
+async def test_a_member_finds_and_follows_a_narrator(program, ada, world, visit, monkeypatch, size):
+    await program.accounts.create("bob", PASSWORD)
+    world.recordings = [recording("B000000012", "Summer Glass", "Lena Vale", narrators=[{"name": "Iris Lowe"}],
+                                  release_date=date.today().isoformat(), sample_url="https://samples.audible.com/12.mp3")]
+    audible = world._api_audible_com
+
+    def catalogue(request, path):
+        if path.endswith("/searchsuggestions"):
+            row = {"__component_type": "AsinRow", "product_metadata": {"asin": "B000000012", "author_name": {"value": "Lena Vale"}}}
+            return {"model": {"items": [{"model": row}]}}
+        return audible(request, path)
+
+    monkeypatch.setattr(world, "_api_audible_com", catalogue)
+    silence = (b"\xff\xfb\x90\x00" + bytes(413)) * 1532
+    monkeypatch.setattr(world, "_samples_audible_com", lambda *_: httpx.Response(200, content=silence, headers={"Content-Type": "audio/mpeg"}), raising=False)
+    async with visit(size) as bob:
+        await bob.enter("bob")
+        page = bob.page
+        await page.get_by_label("Search", exact=True).press_sequentially("iris lo")
+        await web.expect(page.get_by_role("link", name=re.compile("Iris Lowe.*narrator", re.I))).to_be_visible()
+        await bob.press(re.compile("Summer Glass"), "link")
+        sheet = page.get_by_role("dialog")
+        await sheet.get_by_role("button", name="Play sample of Summer Glass").click()
+        await page.wait_for_function("""() => parseFloat(document.querySelector('dialog .sample').style.getPropertyValue('--played')) > 0""")
+        await bob.look()
+        await sheet.get_by_role("link", name="Iris Lowe").click()
+        await web.expect(page.get_by_role("heading", name="Iris Lowe")).to_be_visible()
+        await bob.press("Follow")
+        await web.expect(page.get_by_role("button", name="Stop following")).to_be_visible()
+        await bob.press(re.compile("Summer Glass"), "link")
+        await bob.press("Ask for the audiobook")
+        await bob.sees("Waits for approval")
+        await bob.press("Close")
+        await bob.press("Following", "link")
+        await bob.sees("Iris Lowe", "Release alerts")
+        await bob.press("Find", "link")
+        await bob.sees("New for you", "Summer Glass")
 
 
 async def test_late_results_leave_the_last_query_and_its_cover_in_place(program, world, visit):

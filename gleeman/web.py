@@ -19,9 +19,9 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from gleeman import AGENT, NAME, VERSION, notify
+from gleeman import AGENT, NAME, VERSION, news, notify
 from gleeman.accounts import Accounts, User
-from gleeman.catalog import Book, Catalog, key_of, links_for, load_cover, same_work
+from gleeman.catalog import Book, Catalog, key_of, links_for, load_cover, merge, same_work
 from gleeman.comics import Comics
 from gleeman.config import Settings, Wrong
 from gleeman.desk import KINDS, OPEN, Desk
@@ -103,7 +103,7 @@ class Follow(BaseModel):
     what: str
     name: str = Field(max_length=200)
     key: str = Field("", max_length=40)
-    kinds: list[str] = Field(max_length=2)
+    kinds: list[str] = Field(default_factory=list, max_length=2)
 
 
 class NewUser(BaseModel):
@@ -297,6 +297,7 @@ def create(program: Program, work: bool = True) -> FastAPI:
         found = []
         for original in books:
             book: Book = {**{name: value for name, value in original.items() if name not in ("lengths", "readers", "editions", "sample_url", "recordings")}, "has": {}, "asked": {}}
+            book["sample"] = bool(original.get("sample_url"))
             if book["id"].startswith("c:"):
                 have, total = comics.here.get(book["id"], (0, 0))
                 if row := next((row for row, _ in asked if row["key"] == book["id"]), None):
@@ -381,6 +382,26 @@ def create(program: Program, work: bool = True) -> FastAPI:
         links = links_for(q, books, suggestions[1] if suggestions else [])
         return {"books": dress(books, user), "links": links, "complete": complete is not None}
 
+    @app.get("/api/news")
+    async def latest(user: Member, request: Request, reader: str | None = None, limit: int = 12) -> list[Book]:
+        """Recent and upcoming books from the daily check. Only an administrator's key can select another reader."""
+        if reader is not None:
+            if user["role"] != "admin" or not request.headers.get("x-api-key"):
+                raise HTTPException(403, "Only an administrator's key can select a reader.")
+            user = store.one("SELECT * FROM users WHERE name = ?", reader.strip()) or {}
+            if not user:
+                raise HTTPException(404, "There is no account with this name.")
+        result = []
+        count = max(1, min(limit, 100))
+        for book in dress(news.books(store, user["id"]), user):
+            if book["has"]:
+                continue
+            item = {field: book[field] for field in ("id", "title", "authors", "narrators", "released", "has", "asked", "because")}
+            result.append(item | {"cover": "/api/cover/" + book["id"] if book["cover"] else "", "sample": book["sample"]})
+            if len(result) == count:
+                break
+        return result
+
     @app.get("/api/shelves")
     async def names(_: Member) -> list[dict[str, str]]:
         return await catalog.shelves()
@@ -399,6 +420,12 @@ def create(program: Program, work: bool = True) -> FastAPI:
     async def author(user: Member, name: str) -> list[Book]:
         await shelves.ready()
         return dress(await catalog.by_author(name), user)
+
+    @app.get("/api/narrator")
+    async def narrator(user: Member, name: str) -> list[Book]:
+        await shelves.ready()
+        recordings = await catalog.by_narrator(name)
+        return dress(catalog._remember(merge(recordings, [])), user)
 
     @app.get("/api/book/{identity}")
     async def book(user: Member, identity: str) -> Book:
@@ -531,7 +558,7 @@ def create(program: Program, work: bool = True) -> FastAPI:
 
     @app.get("/api/follows")
     async def follows(user: Member) -> list[dict[str, Any]]:
-        return [row | {"kinds": row["kinds"].split(",")} for row in store.all("SELECT id, what, name, key, kinds, created FROM follows WHERE user = ? ORDER BY name", user["id"])]
+        return [row | {"kinds": row["kinds"].split(",") if row["kinds"] else []} for row in store.all("SELECT id, what, name, key, kinds, created FROM follows WHERE user = ? ORDER BY name", user["id"])]
 
     @app.post("/api/follows")
     async def follow(user: Member, body: Follow) -> dict[str, Any]:

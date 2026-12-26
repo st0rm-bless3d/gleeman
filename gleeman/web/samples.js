@@ -119,7 +119,8 @@ export function listen(book) {
     } else update();
   }
   function show(entry) {
-    speaker.textContent = entry.narrators.length ? `read by ${entry.narrators.slice(0, 4).join(", ")}${entry.narrators.length > 4 ? " and others" : ""}` : "Audiobook";
+    speaker.replaceChildren(...(entry.narrators.length ? ["read by ", ...entry.narrators.flatMap((name, index) =>
+      [index ? ", " : "", h("a", { href: `#/narrator/${encodeURIComponent(name)}` }, name)])] : ["Audiobook"]));
     for (const button of list.children) button.setAttribute("aria-pressed", String(button.dataset.edition === entry.id));
   }
   if (editions.length > 1) {

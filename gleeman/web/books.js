@@ -160,10 +160,20 @@ function shelves(query) {
     },
     () => names.remove(),
   );
+  const news = h("div", { class: "releases-shelf" });
+  api("news").then((books) => {
+    if (!books.length) return;
+    news.append(h("h2", { class: "month" }, "New for you"), h("div", { class: "covers" }, books.map((book) => card(book))));
+  }, () => {});
   const nothing = { popular: "Nothing is on this shelf.", new: "No well-known book has come out here lately.", soon: "No announced book is known here." };
   return h("section", { class: "page" }, h("h1", { class: "unseen" }, "Books"),
-    h("div", { class: "bar" }, names, choices("Order", [["popular", "Popular"], ["new", "New"], ["soon", "Coming"]], order, (value) => go(change({ order: value }), true))),
-    later(api(`shelf?${new URLSearchParams({ category, order })}`), (books) => (books.length ? (order === "soon" ? calendar(books) : grid(books)) : empty("library", nothing[order])), skeleton()));
+    news, h("div", { class: "bar" }, names, choices("Order", [["popular", "Popular"], ["new", "New"], ["soon", "Coming"]], order, (value) => go(change({ order: value }), true))),
+    later(api(`shelf?${new URLSearchParams({ category, order })}`), (books) => {
+      if (position) requestAnimationFrame(() => {
+        if (!document.querySelector("main .results")) scrollTo(0, position);
+      });
+      return books.length ? (order === "soon" ? calendar(books) : grid(books)) : empty("library", nothing[order]);
+    }, skeleton()));
 }
 
 function calendar(books) {
@@ -176,6 +186,11 @@ function calendar(books) {
 export function author({ parts }) {
   const name = decodeURIComponent(parts[1] ?? "");
   return list(name, "author", name, "", api(`author?name=${encodeURIComponent(name)}`), (books) => grid(books));
+}
+
+export function narrator({ parts }) {
+  const name = decodeURIComponent(parts[1] ?? "");
+  return list(name, "narrator", name, "", api(`narrator?name=${encodeURIComponent(name)}`), grid);
 }
 
 export function series({ parts, query }) {
@@ -215,8 +230,8 @@ function follow(what, name, key) {
     ? button("Following", async () => { await api(`follows/${row.id}`, undefined, "DELETE"); draw(null); }, { name: "bookmark-check", kind: "on", label: "Stop following" })
     : button("Follow", async () => {
       const kinds = Object.keys(me.kinds).filter((kind) => !me.kinds[kind]);
-      const { id } = await api("follows", { what, name, key, kinds: kinds.length ? kinds : ["ebook"] });
-      toast(`New books ${what === "author" ? `by ${name}` : `in ${name}`} are asked for by themselves.`);
+      const { id } = await api("follows", { what, name, key, kinds: what === "narrator" ? [] : kinds.length ? kinds : ["ebook"] });
+      if (what !== "narrator") toast(`New books ${what === "author" ? `by ${name}` : `in ${name}`} are asked for by themselves.`);
       draw({ id });
     }, { name: "bookmark" }));
   api("follows").then((rows) => {

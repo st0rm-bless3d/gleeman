@@ -8,7 +8,7 @@ Book requests for a household: ebooks, audiobooks and comics.
 - Searches your indexers through Prowlarr
 - Opens every download: wrong book, wrong language, too short or damaged means it takes the next release
 - Files into Audiobookshelf, Calibre-Web or plain folders
-- Follows authors and series
+- Follows authors, series and narrators
 - Fills Kobo shelves in Calibre-Web
 - Comics through Mylar3
 - Approval for members, messages by ntfy, Discord, Gotify or Telegram
@@ -18,6 +18,12 @@ Book requests for a household: ebooks, audiobooks and comics.
 ## New in 1.2.0
 
 Start typing a title, author, series or narrator. Results appear after two letters. Press Enter to search comics.
+
+Tap a narrator to see their recordings. **Follow** sends one message on release day to your notification address, even when several recordings come out. Casts of more than five are skipped. Following an author or series still requests new books.
+
+**New for you** shows recent and upcoming books from your follows. It covers the past 90 days and the next 60, and skips books already in the library.
+
+![A narrator’s recordings and samples](docs/narrator.webp)
 
 ## New in 1.1.0
 
@@ -110,6 +116,8 @@ Environment only: `GLEEMAN_DATA` (`/data`), `GLEEMAN_PORT` (`8270`), `GLEEMAN_LO
 **API.** Create a key on the page and send it as `X-Api-Key`. Calls are listed at `/api/openapi.json`, health at `/health`.
 
 **Lost password.** `docker exec -it gleeman python -m gleeman password <name>`
+
+`GET /api/news?limit=12` returns the reader's newest releases first, with covers and sample availability. An administrator's key can add `reader=NAME`. Use the same key for `/api/cover/{id}` and `/api/sample/{id}`.
 
 ## Privacy
 

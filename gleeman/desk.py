@@ -9,13 +9,13 @@ import os
 import shutil
 import time
 from collections import defaultdict
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 
 import httpx
 
-from gleeman import checks, importer, notify
+from gleeman import checks, importer, news, notify
 from gleeman.catalog import Book, Catalog, key_of, load_cover, same_work
 from gleeman.config import Settings, Wrong
 from gleeman.downloaders import NAMES, State, client, fetch
@@ -23,7 +23,7 @@ from gleeman.indexers import Gone, Prowlarr, Trouble, trouble
 from gleeman.libraries import FRESH, Audiobookshelf, CalibreWeb, Owned, Shelves
 from gleeman.releases import Preferences, Verdict, Wanted, different_volume
 from gleeman.store import Store
-from gleeman.words import counted, sentence, title_key, words
+from gleeman.words import counted, sentence, words
 
 log = logging.getLogger("gleeman.desk")
 KINDS = ("ebook", "audiobook")
@@ -546,46 +546,19 @@ class Desk:
     # Following
 
     async def follow(self, user: dict[str, Any], what: str, name: str, key: str, kinds: list[str]) -> int:
-        if what not in ("author", "series") or not kinds or set(kinds) - set(KINDS):
-            raise Wrong("Follow an author or a series, for ebooks or audiobooks.")
-        books = await (self.catalog.by_author(name) if what == "author" else self.catalog.series(key))
-        if not books:
-            raise Wrong("Nothing is known about this name.")
-        today = date.today().isoformat()
-        known = sorted({title_key(book["title"]) for book in books if book["released"] <= today})
-        key = key if what == "series" else " ".join(words(name))
-        self.store.run("DELETE FROM follows WHERE user = ? AND what = ? AND key = ?", user["id"], what, key)
-        return self.store.add("follows", user=user["id"], what=what, name=name, key=key, kinds=",".join(kinds), known=json.dumps(known), created=time.time())
+        return await news.follow(self, user, what, name, key, kinds)
 
     async def news(self) -> None:
-        """Ask for the new books of everyone that somebody follows."""
-        for row in self.store.all("SELECT * FROM follows WHERE checked < ?", time.time() - DAY):
-            user = self.store.one("SELECT * FROM users WHERE id = ?", row["user"])
-            try:
-                books = await (self.catalog.by_author(row["name"]) if row["what"] == "author" else self.catalog.series(row["key"]))
-            except (httpx.HTTPError, ValueError, KeyError) as error:
-                log.info("Nothing new about %s: %s", row["name"], trouble("the catalogue", error))
-                continue
-            known = set(json.loads(row["known"]))
-            soon = (date.today() + timedelta(days=180)).isoformat()
-            for book in books:
-                key = title_key(book["title"])
-                if key in known or book["released"] > soon or len(book["authors"]) > 3:       # not every collection with one story of an author
-                    continue
-                known.add(key)
-                for kind in row["kinds"].split(","):
-                    try:
-                        await self.ask(user or {}, book, [kind])
-                    except Enough:
-                        known.discard(key)          # tomorrow there may be room
-                    except Wrong as error:
-                        log.info("%s is not asked for: %s", book["title"], error)
-            self.store.change("follows", row["id"], known=json.dumps(sorted(known)), checked=time.time())
+        await news.check(self)
 
     # Telling
 
     def tell_readers(self, row: dict[str, Any], title: str, text: str, link: str = "") -> None:
         for user in self.store.all("SELECT u.* FROM users u JOIN readers r ON r.user = u.id WHERE r.request = ? AND u.notify != ''", row["id"]):
+            self.tell_reader(user, title, text, link)
+
+    def tell_reader(self, user: dict[str, Any], title: str, text: str, link: str = "") -> None:
+        if user["notify"]:
             try:            # the rules may have changed since the address was saved
                 self._tell(notify.check(user["notify"], user["role"] == "admin", self.settings["notify.admins"]), title, text, link)
             except Wrong as error:

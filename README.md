@@ -19,6 +19,7 @@ Book requests for a household: ebooks, audiobooks and comics.
 
 - After refusing a recording, Gleeman skips other posts with the same name and size rounded to the nearest MB for that request.
 - Administrators can choose **Take** on a finished request. To start a new request for an owned book, send `again: true` to `POST /api/requests`.
+- Members can use a private notification server only in the folder the administrator selected.
 - Sessions expire after 60 days of inactivity. Account and settings responses show whether a notification address is set. Validation errors omit submitted values.
 - File downloads stay on the configured Prowlarr server. Torrent links can still redirect to magnets. Gleeman refuses truncated torrent files.
 - EPUB checks reject duplicate or unsafe archive paths and XML document types. MOBI checks read only the header and metadata record.

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import logging
 import re
 from urllib.parse import parse_qs, urlsplit
 
@@ -11,7 +10,6 @@ import httpx
 from gleeman import NAME
 from gleeman.config import Wrong
 
-log = logging.getLogger("gleeman.notify")
 HELP = "Write an address like https://ntfy.sh/my-topic, a Discord webhook, https://gotify.example/message?token=…, tgram://bot-token/chat-id or json+https://example/hook."
 
 
@@ -20,8 +18,10 @@ PUBLIC = ("ntfy.sh", "discord.com", "discordapp.com")
 
 def _server(address: str) -> tuple[str, str | None, int | None, str]:
     """The server, and the folder on it: behind one name there may be other programs."""
-    parts = urlsplit(address)
-    return parts.scheme, parts.hostname, parts.port, parts.path.rpartition("/")[0]
+    if not address.startswith(("http://", "https://")):
+        return "", None, None, ""
+    url = httpx.URL(address)
+    return url.scheme, url.host, url.port, url.path.rpartition("/")[0]
 
 
 def check(address: str, admin: bool = True, known: str = "") -> str:
@@ -33,17 +33,21 @@ def check(address: str, admin: bool = True, known: str = "") -> str:
     address = address.strip()
     if address.startswith("json+") and not admin:
         raise Wrong("Only administrators may choose an address for programs.")
-    if address and not re.match(r"(?:json\+)?https?://[^/\s]+/\S+|tgram://[^/\s]+/\S+", address):
+    if address and not re.fullmatch(r"(?:json\+)?https?://[^/\s]+/\S+|tgram://[^/\s]+/\S+", address):
         raise Wrong(HELP)
     if address.startswith(("http", "json+")):
         try:
             web = address.removeprefix("json+")
-            _ = urlsplit(web).port          # raises for "host:abc" and "host:99999"
-            httpx.URL(web)
+            parts = urlsplit(web)
+            url = httpx.URL(web)
+            default = 443 if url.scheme == "https" else 80
+            if not url.host or url.host != parts.hostname or (url.port or default) != (parts.port or default):
+                raise Wrong(HELP)
+            if not admin and (url.fragment or url.path.endswith("/") or url.path != parts.path or "\\" in parts.path or "%" in parts.path):
+                raise Wrong(HELP)
         except (ValueError, httpx.InvalidURL):
             raise Wrong(HELP) from None
-        scheme, host, port, _ = _server(address)
-        if not admin and _server(address) != _server(known) and not (scheme == "https" and host in PUBLIC and port in (None, 443)):
+        if not admin and not (url.scheme == "https" and url.host in PUBLIC and url.port is None) and _server(address) != _server(known):
             raise Wrong("Members may use ntfy.sh, Discord, Telegram, or the server that the administrators get their messages from.")
     return address
 
@@ -64,8 +68,7 @@ async def send(http: httpx.AsyncClient, address: str, title: str, text: str, lin
         extras = {"extras": {"client::notification": {"click": {"url": link}}}} if link else {}
         answer = await http.post(address, json={"title": title, "message": text, "priority": 5, **extras}, timeout=20)
     else:       # ntfy
-        base, _, topic = address.rpartition("/")
-        host = base if not parts.password and not parts.username else f"{parts.scheme}://{parts.hostname}{f':{parts.port}' if parts.port else ''}"
-        auth = (parts.username or "", parts.password or "") if parts.username or parts.password else httpx.USE_CLIENT_DEFAULT
-        answer = await http.post(host, json={"topic": topic, "title": title, "message": text, "tags": ["books"], **({"click": link} if link else {})}, auth=auth, timeout=20)
+        base, _, topic = parts.path.rpartition("/")
+        host = parts._replace(path=base, query="", fragment="").geturl()
+        answer = await http.post(host, json={"topic": topic, "title": title, "message": text, "tags": ["books"], **({"click": link} if link else {})}, timeout=20)
     answer.raise_for_status()

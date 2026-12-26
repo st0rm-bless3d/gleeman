@@ -118,6 +118,7 @@ class ChangedUser(BaseModel):
     role: str | None = None
     trusted: bool | None = None
     shelf: str | None = Field(None, max_length=10, pattern=r"^\d*$")
+    notify: str | None = Field(None, max_length=500)
 
 
 class Name(BaseModel):
@@ -654,6 +655,8 @@ def create(program: Program, work: bool = True) -> FastAPI:
         user = accounts.get(number)
         if user is None:
             raise HTTPException(404, "This account does not exist.")
+        if body.notify is not None:
+            store.change("users", number, notify=notify.check(body.notify, user["role"] == "admin", settings["notify.admins"]))
         if body.role is not None:
             if body.role not in ("admin", "member"):
                 raise Wrong("Choose admin or member.")

@@ -221,6 +221,11 @@ async def test_messages_only_to_safe_addresses(page, member, world):
     assert (await member.patch("/api/me", json={"notify": "https://ntfy.sh/bob"})).status_code == 200
     await member.post("/api/me/test")
     assert world.messages[-1]["topic"] == "bob"
+    home = "http://ha.example:8123/api/webhook/"
+    assert (await page.patch("/api/users/2", json={"notify": home + "bob"})).status_code == 422
+    await page.put("/api/settings", json={"notify.admins": home + "ada"})
+    assert (await page.patch("/api/users/2", json={"notify": home + "bob"})).status_code == 200
+    assert (await member.patch("/api/users/2", json={"notify": home + "bob"})).status_code == 403
 
 
 async def test_only_a_number_names_a_shelf(member):

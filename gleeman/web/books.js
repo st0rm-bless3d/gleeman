@@ -1,6 +1,7 @@
 // Finding books and asking for them.
 import { act, api, button, choices, cover, day, duration, empty, h, icon, later, plural, toast } from "./lib.js";
 import { go, here, me, refresh } from "./app.js";
+import { corner, listen } from "./samples.js";
 
 export const KINDS = { ebook: { icon: "book-open", name: "Ebook", one: "ebook" }, audiobook: { icon: "headphones", name: "Audiobook", one: "audiobook" }, comic: { icon: "layers", name: "Comic", one: "comic" } };
 const WORDS = { asked: "Waits for approval", wanted: "Searching", missing: "Not found yet", downloading: "Downloading", importing: "Almost there" };
@@ -23,7 +24,8 @@ export function card(book, number = "") {
   const picture = cover(book);
   picture.append(marks(book) ?? "");
   if (number) picture.append(h("span", { class: "nth" }, number));
-  return h("a", { class: "card", href: place(book) }, picture, h("strong", {}, book.title), h("span", {}, book.authors.length ? book.authors.slice(0, 2).join(", ") : [book.publisher, book.year || ""].filter(Boolean).join(", ")));
+  const link = h("a", { href: place(book) }, picture, h("strong", {}, book.title), h("span", {}, book.authors.length ? book.authors.slice(0, 2).join(", ") : [book.publisher, book.year || ""].filter(Boolean).join(", ")));
+  return h("div", { class: "card" }, link, corner(book));
 }
 
 const grid = (books) => h("div", { class: "grid" }, books.map((book) => card(book)));
@@ -140,9 +142,9 @@ export function sheet(identity) {
 function details(book) {
   const comic = book.id.startsWith("c:");
   const facts = [
-    book.minutes ? duration(book.minutes) : "",
+    !book.recordings?.length && book.minutes ? duration(book.minutes) : "",
     book.issues ? plural(book.issues, "issue") : "",
-    book.released > new Date().toISOString().slice(0, 10) ? `comes out ${day(book.released)}` : book.year || "",
+    book.recordings?.length ? "" : book.released > new Date().toISOString().slice(0, 10) ? `comes out ${day(book.released)}` : book.year || "",
     book.publisher,
   ].filter(Boolean);
   const about = h("div", { class: "about" }, (book.about || "").split("\n").filter(Boolean).map((text) => h("p", {}, text)));
@@ -151,10 +153,10 @@ function details(book) {
       h("h1", { id: "sheet-title" }, book.title),
       book.subtitle && h("p", { class: "subtitle" }, book.subtitle),
       book.authors.length > 0 && h("p", {}, "by ", book.authors.map((name, place) => [place ? ", " : "", h("a", { href: `#/author/${encodeURIComponent(name)}` }, name)])),
-      book.narrators?.length > 0 && h("p", { class: "dim" }, `read by ${book.narrators.slice(0, 4).join(", ")}${book.narrators.length > 4 ? " and others" : ""}`),
       book.series && h("p", {}, book.series_id ? h("a", { href: `#/series/${book.series_id}?name=${encodeURIComponent(book.series)}` }, book.series) : book.series, book.number && ` ${book.number}`),
       h("p", { class: "dim facts" }, book.rating > 0 && book.ratings > 4 && h("span", { class: "rating" }, icon("star"), `${book.rating.toFixed(1)} (${book.ratings.toLocaleString()})`), facts.map((fact) => h("span", {}, String(fact))))),
     ),
+    book.audiobook && listen(book),
     h("div", { class: "kinds" }, comic ? row(book, "comic") : rows(book)),
     about);
   if (book.about?.length > 500) {
@@ -185,7 +187,7 @@ function strip(title, address, promise, current, numbers) {
 }
 
 const ask = async (book, kinds, again = false) => {
-  const made = await api("requests", { book: book.id, kinds, again });
+  const made = await api("requests", { book: book.id, kinds, again, recording: kinds.includes("audiobook") ? book.recording : undefined });
   const waits = made.some((request) => request.state === "asked");
   toast(waits ? "Asked. Somebody has to approve it." : book.released > new Date().toISOString().slice(0, 10) ? "Asked. The search begins when the book is out." : "Asked. The search has begun.");
   refresh();
@@ -216,7 +218,6 @@ function row(book, kind, quiet = false) {
   } else {
     const known = kind !== "audiobook" || book.audiobook;
     if (!known) say("No recording is known", "dim");
-    else if (kind === "audiobook" && book.minutes) say(duration(book.minutes), "dim");
     if (!quiet) line.append(button("Ask for it", () => ask(book, [kind]), { kind: known ? "main" : "", name: "plus", label: `Ask for the ${one}` }));
   }
   return line;

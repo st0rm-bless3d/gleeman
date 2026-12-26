@@ -32,7 +32,7 @@ async def member(program, page):
 # Who asks
 
 async def test_the_first_visit(page):
-    assert (await page.get("/api/me")).json() == {"name": "Gleeman", "version": "1.0.1", "first": True, "user": None}
+    assert (await page.get("/api/me")).json() == {"name": "Gleeman", "version": "1.1.0", "first": True, "user": None}
     cookie = (await sign_in(page)).headers["set-cookie"].lower()
     assert "httponly" in cookie and "samesite=lax" in cookie and "secure" not in cookie
     assert (await page.get("/api/me")).json()["user"]["role"] == "admin"

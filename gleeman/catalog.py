@@ -13,6 +13,7 @@ from typing import Any
 import httpx
 
 from gleeman.config import Settings
+from gleeman.releases import DRAMATIZED
 from gleeman.store import Store
 from gleeman.words import last_name, main_title, same_book, title_key, words
 
@@ -23,7 +24,7 @@ AUDIBLE = {"us": "com", "uk": "co.uk", "ca": "ca", "au": "com.au", "in": "in", "
 LANGUAGES = {"english": "en", "german": "de", "french": "fr", "spanish": "es", "italian": "it", "dutch": "nl", "portuguese": "pt", "swedish": "sv", "danish": "da",
              "norwegian": "no", "polish": "pl", "japanese": "ja"}
 LIBRARY_CODES = {"en": "eng", "de": "ger", "fr": "fre", "es": "spa", "it": "ita", "nl": "dut", "pt": "por", "sv": "swe", "da": "dan", "no": "nor", "pl": "pol", "ja": "jpn"}
-GROUPS = "contributors,media,product_attrs,product_desc,product_extended_attrs,rating,series"
+GROUPS = "contributors,media,product_attrs,product_desc,product_extended_attrs,rating,series,sample"
 FIELDS = "key,title,subtitle,author_name,first_publish_year,cover_i,edition_count,ratings_average,ratings_count,readinglog_count,language,series_name,series_position"
 # Things sold beside a book that are not the book.
 BESIDE = re.compile(r"\b(?:summary|summaries|study guide|workbook|analysis of|review of|companion to|coloring book|colouring book|trivia|quiz|conversation starters|"
@@ -56,10 +57,15 @@ def from_audible(item: dict[str, Any]) -> Book:
     series = every[0] if every else {}
     rating = (item.get("rating") or {}).get("overall_distribution") or {}
     released = item.get("release_date") or ""
+    title = item.get("title") or ""
+    dramatized = bool(DRAMATIZED.search(f"{title} {item.get('subtitle') or ''}"))
+    if dramatized:
+        title = re.sub(r"\s*[(:\[-]\s*dramati[sz]ed (?:adaptation|edition)[\])]?\s*$", "", title, flags=re.I) or title
     name = re.sub(r"\s+(?:series|trilogy|saga)$", "", series.get("title") or "", flags=re.I)
     people = [re.sub(r"\s+\.?$", "", person["name"]) for person in item.get("authors") or []]
     return {
-        "id": "a:" + item["asin"], "asin": item["asin"], "work": "", "title": _title(item.get("title") or "", name), "subtitle": _plain(item.get("subtitle")),
+        "sample_url": item.get("sample_url") or "", "dramatized": dramatized,
+        "id": "a:" + item["asin"], "asin": item["asin"], "work": "", "title": _title(title, name), "subtitle": _plain(item.get("subtitle")),
         "authors": [name for name in people if " - " not in name] or [name.split(" - ")[0] for name in people],
         "narrators": [person["name"] for person in item.get("narrators") or []],
         "series": name, "series_id": series.get("asin") or "", "number": (series.get("sequence") or "").strip(), "also": [entry["title"] for entry in every[1:] if entry.get("title")],
@@ -68,7 +74,7 @@ def from_audible(item: dict[str, Any]) -> Book:
         "cover": (item.get("product_images") or {}).get("500", ""), "rating": round(float(rating.get("average_rating") or 0), 1), "ratings": rating.get("num_ratings") or 0,
         "about": _plain(item.get("publisher_summary") or item.get("merchandising_summary")), "publisher": item.get("publisher_name") or "",
         # Nobody shares computer voices, so such a title only counts as an ebook.
-        "audiobook": not any(person["name"] == "Virtual Voice" for person in item.get("narrators") or [])}
+        "audiobook": not any(person["name"].casefold() in ("virtual voice", "virtual voice narration", "computer voice", "digital voice") for person in item.get("narrators") or [])}
 
 
 def from_library(item: dict[str, Any], language: str) -> Book:
@@ -83,7 +89,10 @@ def from_library(item: dict[str, Any], language: str) -> Book:
 
 
 def _wanted_recording(item: dict[str, Any], language: str) -> bool:
-    return (LANGUAGES.get((item.get("language") or "").lower()) == language and item.get("format_type") == "unabridged" and item.get("content_type") == "Product"
+    format_type = item.get("format_type")
+    full_cast = bool(DRAMATIZED.search(f"{item.get('title')} {item.get('subtitle') or ''}"))
+    return (LANGUAGES.get((item.get("language") or "").lower()) == language and (format_type == "unabridged" or format_type == "abridged" and full_cast)
+            and item.get("content_type") == "Product"
             and "Podcast" not in (item.get("content_delivery_type") or "") and item.get("content_delivery_type") != "BookSeries" and bool(item.get("authors"))
             and not BESIDE.search(f"{item.get('title')} {item.get('subtitle') or ''}") and not SET.search(item.get("title") or ""))
 
@@ -91,8 +100,18 @@ def _wanted_recording(item: dict[str, Any], language: str) -> bool:
 def _same(book: Book, other: Book) -> bool:
     if not same_book(book["title"], book["authors"], other["title"], other["authors"], (book["series"], other["series"], *other["also"])):
         return False
-    near = 1.3 if title_key(book["title"]) == title_key(other["title"]) else 1.1
+    if title_key(book["title"]) == title_key(other["title"]):
+        return not (book["series"] and book["series"] == other["series"] and book["number"] and other["number"] and book["number"] != other["number"])
+    near = 1.1
     return not book["lengths"] or not other["lengths"] or any(1 / near < one / two < near for one in book["lengths"] for two in other["lengths"])
+
+
+def _editions(book: Book) -> list[Book]:
+    if not book["audiobook"]:
+        return []
+    if book.get("recordings"):
+        return book["recordings"]
+    return [{key: book.get(key) for key in ("id", "narrators", "minutes", "year", "dramatized", "sample_url")}]
 
 
 def merge(recordings: list[Book], works: list[Book]) -> list[Book]:
@@ -101,8 +120,12 @@ def merge(recordings: list[Book], works: list[Book]) -> list[Book]:
     for book in recordings + sorted(works, key=lambda work: work.get("readers", 0) + work.get("editions", 0), reverse=True):
         same = next((other for other in found if _same(book, other)), None)
         if same is None:
-            found.append(dict(book))
+            found.append(book | {"recordings": _editions(book), "lengths": book["lengths"] if book["audiobook"] else []})
             continue
+        if book["asin"] and not book["audiobook"]:
+            continue
+        choices = {entry["id"]: entry for entry in same["recordings"] + _editions(book)}
+        same["recordings"] = list(choices.values())
         same["lengths"] = same["lengths"] + [minutes for minutes in book["lengths"] if minutes not in same["lengths"]]
         if book["audiobook"] and not same["audiobook"]:
             same.update({name: book[name] for name in ("asin", "narrators", "minutes", "released", "publisher", "audiobook", "also")},
@@ -126,6 +149,11 @@ def merge(recordings: list[Book], works: list[Book]) -> list[Book]:
                 same[name] = book[name]
         # An old book with a new recording keeps its own year, also when nobody has written it down.
         same["year"] = min(same["year"] or 9999, book["year"]) if book["year"] else 0 if book.get("editions", 0) > 20 else same["year"]
+    for book in found:
+        editions = book["recordings"]
+        editions.sort(key=lambda entry: entry["id"] != book["id"])
+        if editions:
+            book.update(sample_url=editions[0]["sample_url"], dramatized=editions[0]["dramatized"])
     return found
 
 
@@ -178,6 +206,9 @@ class Catalog:
     def _remember(self, books: list[Book]) -> list[Book]:
         with self.store:
             for book in books:
+                for edition in book.get("recordings", [])[1:]:
+                    preview = {name: book[name] for name in ("authors", "title", "audiobook")}
+                    self.store.keep("sample:" + edition["id"], preview | edition, 60 * 86400)
                 self.store.keep("book:" + book["id"], book, 60 * 86400)
         return books
 
@@ -187,7 +218,7 @@ class Catalog:
         text = re.sub(r"\b(?!(?:dr|mr|ms|st|vs|tv|cd|nd|rd|th)\b)([b-df-hj-np-tv-z])([b-df-hj-np-tv-z])\b(?=\s+\w{3})", r"\1. \2.", re.sub(r"\s+", " ", text).strip()[:200], flags=re.I)
         isbn = re.sub(r"[-\s]", "", text)
         isbn = isbn if re.fullmatch(r"97[89]\d{10}|\d{9}[\dXx]", isbn) else ""
-        key = f"search:{self.settings['books.region']}:{self.settings['books.language']}:{text.lower()}"
+        key = f"search:2:{self.settings['books.region']}:{self.settings['books.language']}:{text.lower()}"
         if (known := self.store.recall(key)) is not None:
             return known
         answers = await asyncio.gather(self._recordings(keywords=text, num_results=40, products_sort_by="Relevance"), self._works(f"isbn:{isbn}" if isbn else text), return_exceptions=True)
@@ -247,11 +278,46 @@ class Catalog:
                 pass
         return book
 
+    async def preview(self, identity: str) -> Book | None:
+        if saved := self.store.recall("sample:" + identity):
+            return dict(saved)
+        book = await self.book(identity)
+        if book and book.get("audiobook") and "sample_url" not in book:
+            # A link saved before the catalogue included samples.
+            item = (await self._audible("products/" + book["asin"])).get("product") or {}
+            if item.get("title"):
+                book.update(sample_url=item.get("sample_url") or "")
+                self._remember([book])
+        return book
+
+    async def details(self, identity: str) -> Book | None:
+        """A shelf or series may have shown just one recording."""
+        book = await self.book(identity)
+        if not book or not book.get("audiobook") or not book.get("authors") or len(book.get("recordings", [])) > 1:
+            return book
+        key = f"voices:{self.settings['books.region']}:{self.settings['books.language']}:{identity}"
+        if choices := self.store.recall(key):
+            if len(choices) > 1:
+                book.update(recordings=choices)
+                self._remember([book])
+            return book
+        try:
+            others = await self._recordings(title=main_title(book["title"]), author=book["authors"][0], num_results=30)
+        except (httpx.HTTPError, ValueError):
+            return book
+        # Keep the id on which the reader tapped, even when another edition has more ratings.
+        (joined,) = merge([book, *(other for other in others if other["audiobook"] and _same(book, other))], [])
+        book.update(recordings=joined["recordings"], lengths=joined["lengths"])
+        book["recordings"].sort(key=lambda entry: entry["id"] != identity)
+        self._remember([book])
+        self.store.keep(key, book["recordings"], 86400)
+        return book
+
     async def series(self, identity: str) -> list[Book]:
         """All books of an Audible series in reading order."""
         if not re.fullmatch(r"[A-Z0-9]{10}", identity):
             return []
-        key = f"series:{self.settings['books.region']}:{self.settings['books.language']}:{identity}"
+        key = f"series:2:{self.settings['books.region']}:{self.settings['books.language']}:{identity}"
         if (known := self.store.recall(key)) is not None:
             return known
         parent = (await self._json(f"https://api.audible.{AUDIBLE[self.settings['books.region']]}/1.0/catalog/products/{identity}", response_groups="relationships,product_attrs")).get("product") or {}
@@ -269,7 +335,7 @@ class Catalog:
     async def by_author(self, name: str) -> list[Book]:
         """An author's books: first what will come out, then the best known. The newest are always among them."""
         wanted = " ".join(words(name))
-        key = f"author:{self.settings['books.region']}:{self.settings['books.language']}:{wanted}"
+        key = f"author:2:{self.settings['books.region']}:{self.settings['books.language']}:{wanted}"
         if (known := self.store.recall(key)) is not None:
             return known
         pages = await asyncio.gather(*(self._recordings(author=name, num_results=50, products_sort_by=order, page=page) for order, page in (("BestSellers", 0), ("BestSellers", 1), ("-ReleaseDate", 0))))
@@ -290,7 +356,7 @@ class Catalog:
         """What many people listen to at the moment: "popular", "new" from the last months, or "soon"."""
         if category and not re.fullmatch(r"\d{5,20}", category):
             return []
-        key = f"best:{self.settings['books.region']}:{self.settings['books.language']}:{category}"
+        key = f"best:2:{self.settings['books.region']}:{self.settings['books.language']}:{category}"
         books = self.store.recall(key)
         if books is None:
             query = {"products_sort_by": "BestSellers", "num_results": 50, **({"category_id": category} if category else {})}

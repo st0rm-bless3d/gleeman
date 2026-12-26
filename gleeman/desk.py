@@ -38,8 +38,11 @@ class Enough(Wrong):
 
 
 def wanted_of(kind: str, book: Book, language: str) -> Wanted:
+    chosen = kind == "audiobook" and bool(book.get("recording"))
+    others = tuple(name for other in book.get("recordings", []) if other["id"] != book["recording"] for name in other["narrators"]) if chosen else ()
     return Wanted(kind, book["title"], tuple(book["authors"]), book.get("series") or "", book.get("number") or "", (book.get("minutes") or 0) if kind == "audiobook" else 0,
-                  language, book.get("subtitle") or "", tuple(book.get("also") or []), tuple(book.get("narrators") or []))
+                  language, book.get("subtitle") or "", tuple(book.get("also") or []), tuple(book.get("narrators") or []),
+                  chosen=chosen, other_narrators=others, dramatized=chosen and bool(book.get("dramatized")))
 
 
 class Desk:
@@ -116,11 +119,20 @@ class Desk:
         now = time.time()
         free = user["role"] == "admin" or user["trusted"]
         if row := self.open_request(kind, book):
+            if kind == "audiobook" and book.get("recording") and book["recording"] != json.loads(row["book"]).get("recording"):
+                raise Wrong("Someone has already asked for another recording of this book.")
             self.store.run("INSERT OR IGNORE INTO readers(request, user, created) VALUES(?, ?, ?)", row["id"], user["id"], now)
             if row["state"] == "asked" and free:
                 self.approve(row["id"])
             return self.show(row["id"])
         self.room(user)
+        book = dict(book)
+        book.pop("sample_url", None)
+        editions = book.pop("recordings", [])
+        if kind == "audiobook" and book.get("recording"):
+            book["recordings"] = [{"id": edition["id"], "narrators": edition["narrators"]} for edition in editions]
+        else:
+            book.pop("recording", None)
         with self.store:
             number = self.store.add("requests", kind=kind, book=json.dumps(book, ensure_ascii=False), key=key_of(book), title=book["title"], author=(book["authors"] or [""])[0],
                                     state="wanted" if free else "asked", created=now, changed=now)

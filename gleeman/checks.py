@@ -95,12 +95,18 @@ def _span(seconds: float) -> str:
 
 def audiobook(place: Path, wanted: Wanted, lengths: Iterable[int] = ()) -> Contents:
     """The sound files that make up the wanted recording. A collection may hold more than one book."""
-    lengths = [length for length in lengths if length] or ([wanted.minutes] if wanted.minutes else [])
+    lengths = [length for length in lengths if length]
+    if wanted.chosen or not lengths:
+        lengths = [wanted.minutes] if wanted.minutes else []
     every = _files(place)
     sound = [path for path in every if path.suffix.lower() in SOUND]
     if not sound:
         packed = any(path.suffix.lower() in PACKED for path in every)
         raise Refused("the files are still packed" if packed else "there is no sound file in it")
+    if wanted.other_narrators:
+        sound = [path for path in sound if wanted.voice(str(path.relative_to(place.parent))) >= 0]
+        if not sound:
+            raise Refused("another narrator")
     groups: dict[tuple[Path, str], list[Path]] = {}
     for path in sound:
         folder = path.parent
@@ -134,7 +140,7 @@ def audiobook(place: Path, wanted: Wanted, lengths: Iterable[int] = ()) -> Conte
         files, minutes = max(named or whole, key=lambda group: (group[1], group[0][0].suffix.lower() == ".m4b"))
         if minutes < 20:
             raise Refused(f"it lasts only {_span(minutes * 60)}")
-    if DRAMATIZED.search(" ".join(path.name for path in files[:3])) and not DRAMATIZED.search(wanted.title):
+    if not wanted.dramatized and DRAMATIZED.search(" ".join(path.name for path in files[:3])) and not DRAMATIZED.search(wanted.title):
         raise Refused("it is a dramatization")
     return Contents(files, files[0].suffix.lower().lstrip("."), minutes)
 

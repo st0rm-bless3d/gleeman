@@ -74,6 +74,23 @@ class Wanted:
     subtitle: str = ""
     also: tuple[str, ...] = ()      # other names of the series
     narrators: tuple[str, ...] = ()
+    chosen: bool = False            # the reader asked for a particular recording
+    other_narrators: tuple[str, ...] = ()
+    dramatized: bool = False
+
+    def voice(self, text: str) -> int:
+        """Does a name mention the chosen narrator (1), another (-1), or neither (0)?"""
+        if not self.chosen:
+            return 0
+        name = f" {' '.join(words(text))} "
+
+        def mentions(person: str) -> bool:
+            parts = words(person)
+            return bool(parts) and f" {' '.join(parts)} " in name
+
+        if any(mentions(person) for person in self.other_narrators if person not in self.narrators and person not in self.authors):
+            return -1
+        return int(any(mentions(person) for person in self.narrators if person not in self.authors))
 
 
 @dataclass(frozen=True)
@@ -320,7 +337,14 @@ def judge(release: Release, wanted: Wanted, preferences: Preferences = Preferenc
 
 def _judge_sound(result: Verdict, wanted: Wanted, preferences: Preferences, tidy: str, name: list[str]) -> None:
     release = result.release
-    if not preferences.dramatized and DRAMATIZED.search(tidy) and not DRAMATIZED.search(wanted.title):
+    voice = wanted.voice(tidy)
+    if voice < 0:
+        result.reason = "another narrator"
+        return
+    if voice:
+        result.notes.append("chosen narrator")
+        result.score += 80
+    if not wanted.dramatized and not preferences.dramatized and DRAMATIZED.search(tidy) and not DRAMATIZED.search(wanted.title):
         result.reason = "a dramatization"
         return
     if {"abridged", "abr"} & set(name) and not {"unabridged", "unabr"} & set(name):

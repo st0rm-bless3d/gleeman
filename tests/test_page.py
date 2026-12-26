@@ -5,6 +5,7 @@ import os
 import re
 from contextlib import asynccontextmanager
 
+import httpx
 import pytest
 import uvicorn
 from conftest import turn
@@ -240,3 +241,41 @@ async def test_a_member_asks_and_the_administrator_answers(program, world, books
         await ada.press("Remove bob")
         await bob.page.reload()
         await web.expect(bob.page.get_by_role("button", name="Sign in")).to_be_visible()
+
+
+async def test_listen_and_choose_a_recording_on_a_phone(world, visit, monkeypatch):
+    def reading(number, title, name, minutes):
+        return recording(f"B{number:09}", title, "Lena Vale", minutes, narrators=[{"name": name}], sample_url=f"https://samples.audible.com/{number}.mp3")
+
+    world.recordings = [reading(1, "The Glass Tide", "Iris Lowe", 395), reading(2, "The Glass Tide", "Evan North", 447), reading(3, "Salt Lanterns", "Maia Reed", 280)]
+    # Forty seconds of silence, with enough frames for the browser to seek.
+    silence = (b"\xff\xfb\x90\x00" + bytes(413)) * 1532
+    monkeypatch.setattr(world, "_samples_audible_com", lambda *_: httpx.Response(200, content=silence, headers={"Content-Type": "audio/mpeg"}), raising=False)
+    async with visit() as ada, visit(PHONE) as bob:
+        await ada.enter("ada", "Create")
+        await ada.page.request.post(f"{ada.address}/api/users", data={"name": "bob", "password": PASSWORD})
+        await bob.open()
+        await bob.enter("bob")
+        page = bob.page
+        await bob.write("Search", "Lena Vale")
+        await page.keyboard.press("Enter")
+        await bob.sees("The Glass Tide")
+        await bob.press("Play sample of Salt Lanterns")
+        await bob.press("Pause sample of Salt Lanterns")
+        await bob.press("Play sample of Salt Lanterns")
+        await bob.press("Play sample of The Glass Tide")
+        await page.wait_for_function("""() => [...document.querySelectorAll('.sample')].some(button => parseFloat(button.style.getPropertyValue('--played')) > 0)""")
+        await web.expect(page.get_by_role("button", name="Play sample of Salt Lanterns")).to_be_visible()
+
+        await bob.press(re.compile("The Glass Tide"), "link")
+        sheet = page.get_by_role("dialog")
+        await web.expect(sheet.locator(".listening .sample")).to_have_accessible_name(re.compile("Pause"))
+        await bob.press("Forward 15 seconds")
+        await web.expect(sheet.locator(".listening time")).to_have_text(re.compile("−0:2[0-5]"))
+        await sheet.get_by_role("button", name=re.compile("Evan North")).first.click()
+        await web.expect(sheet.locator(".listening .sample")).to_have_accessible_name(re.compile("Pause"))
+        await bob.press("Ask for the audiobook")
+        await bob.sees("Waits for approval")
+        await bob.press("Close")
+        await bob.press("Requests", "link")
+        await bob.sees("The Glass Tide", "Evan North")

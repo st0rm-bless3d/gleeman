@@ -46,7 +46,7 @@ function line(row, everyone) {
   const [sign, word] = LOOK[row.state];
   const entry = h("a", { class: `request ${row.state}`, href: here({ request: row.id }) }, cover(row),
     h("div", { class: "grow" },
-      h("strong", {}, row.title), h("span", { class: "dim" }, [row.author, row.series && `${row.series} ${row.number}`.trim()].filter(Boolean).join(" · ")),
+      h("strong", {}, row.title), h("span", { class: "dim" }, [row.author, row.narrators?.join(", "), row.series && `${row.series} ${row.number}`.trim()].filter(Boolean).join(" · ")),
       h("span", { class: "state" }, icon(sign, word), about(row)),
       row.state === "downloading" && h("progress", { value: row.progress, max: 1, "aria-label": "Progress" }),
       everyone && row.readers.length > 0 && h("span", { class: "dim small" }, `${row.readers.join(", ")}, ${when(row.created)}`)),
@@ -87,7 +87,7 @@ function content(row, load) {
   const [sign] = LOOK[row.state];
   return [
     h("header", {}, cover(row, true), h("div", {},
-      h("h1", { id: "sheet-title" }, h("a", { href: here({ request: null, book: row.book }) }, row.title)), h("p", {}, row.author && `by ${row.author}`), h("p", { class: "dim" }, KINDS[row.kind].name, row.series && `, ${row.series} ${row.number}`),
+      h("h1", { id: "sheet-title" }, h("a", { href: here({ request: null, book: row.book }) }, row.title)), h("p", {}, row.author && `by ${row.author}`), h("p", { class: "dim" }, KINDS[row.kind].name, row.narrators?.length && ` · ${row.narrators.join(", ")}`, row.series && `, ${row.series} ${row.number}`),
       h("p", { class: `state ${row.state}` }, icon(sign), about(row)), row.state === "downloading" && h("progress", { value: row.progress, max: 1, "aria-label": "Progress" }))),
     h("div", { class: "row wrap" },
       admin && row.state === "asked" && [approve(row), decline(row)],

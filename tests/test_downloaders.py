@@ -208,3 +208,11 @@ async def test_untrusted_download_paths(program, world):
 def test_truncated_torrent_after_metadata():
     with pytest.raises(Gone):
         torrent_hash(media.torrent("Sky")[:-1])
+
+
+async def test_download_errors_leave_addresses_out_of_history(program, world):
+    downloader = client(program.http, program.settings, "usenet")
+    handle = await downloader.add(Parcel("nzb", "Test", media.nzb("Test")))
+    world.jobs[handle].state, world.jobs[handle].said = "failed", "Rejected by HTTPS://service.example/private"
+    state = (await downloader.states([handle]))[handle]
+    assert "service.example" not in state.reason and state.reason

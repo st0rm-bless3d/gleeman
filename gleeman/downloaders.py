@@ -133,6 +133,11 @@ async def fetch(http: httpx.AsyncClient, link: str, protocol: str, name: str, so
     raise Trouble("The source sent us round in circles.")
 
 
+def _message(text: Any) -> str:
+    """Addresses in a download error can contain credentials."""
+    return re.split(r"(?:https?|magnet):", str(text), maxsplit=1, flags=re.I)[0].rstrip(" -")[:150]
+
+
 def _file_name(parcel: Parcel) -> str:
     return re.sub(r"[^\w .,()\[\]'&+-]+", " ", parcel.name).strip()[:150] or "book"
 
@@ -237,7 +242,7 @@ class Transmission(Client):
         answer.raise_for_status()
         body = answer.json()
         if body.get("result") != "success":
-            raise Trouble(f"Transmission refuses: {str(body.get('result'))[:100]}")
+            raise Trouble(f"Transmission refuses: {_message(body.get('result'))}")
         return body.get("arguments") or {}
 
     async def test(self) -> str:
@@ -257,7 +262,7 @@ class Transmission(Client):
             complete = row["metadataPercentComplete"] >= 1 and row["leftUntilDone"] == 0 and row["status"] not in (1, 2)
             status, reason = ("done", "") if complete else ("waiting", "paused in Transmission") if row["status"] == 0 else ("waiting", "in the queue of Transmission") if row["status"] == 3 else ("downloading", "")
             if row["error"] == 3 and not complete:      # errors 1 and 2 come from the tracker and often pass; 3 is a local one
-                status, reason = "stuck", f"Transmission reports: {row['errorString'][:150]}"
+                status, reason = "stuck", f"Transmission reports: {_message(row['errorString'])}"
             found[row["hashString"]] = State(status, row["percentDone"], f"{row['downloadDir'].rstrip('/')}/{row['name']}", reason)
         return found
 
@@ -285,7 +290,7 @@ class Deluge(Client):
                     raise Trouble("Deluge's web page is not connected to its daemon.")
                 await self._raw("web.connect", hosts[0][0])
         if error:
-            raise Trouble(f"Deluge refuses: {str(error.get('message'))[:100]}")
+            raise Trouble(f"Deluge refuses: {_message(error.get('message'))}")
         return body.get("result")
 
     async def _raw(self, method: str, *values: Any) -> Any:
@@ -315,7 +320,7 @@ class Deluge(Client):
         found = {}
         for handle, row in rows.items():
             if row:
-                status, reason = {"Error": ("stuck", f"Deluge reports: {row['message'][:150]}"), "Paused": ("waiting", "paused in Deluge"), "Queued": ("waiting", "in the queue of Deluge")}.get(row["state"], ("downloading", ""))
+                status, reason = {"Error": ("stuck", f"Deluge reports: {_message(row['message'])}"), "Paused": ("waiting", "paused in Deluge"), "Queued": ("waiting", "in the queue of Deluge")}.get(row["state"], ("downloading", ""))
                 if row["is_finished"] and row["state"] not in ("Checking", "Moving", "Error"):
                     status, reason = "done", ""
                 found[handle] = State(status, row["progress"] / 100, f"{row['save_path'].rstrip('/')}/{row['name']}", reason)
@@ -335,7 +340,7 @@ class Sabnzbd(Client):
         answer.raise_for_status()
         body = answer.json()
         if body.get("status") is False and query.get("name") != "delete":       # it is only gone already
-            raise Trouble(f"SABnzbd refuses: {str(body.get('error') or 'no reason given')[:100]}")
+            raise Trouble(f"SABnzbd refuses: {_message(body.get('error') or 'no reason given')}")
         return body
 
     async def test(self) -> str:
@@ -360,7 +365,7 @@ class Sabnzbd(Client):
             found[row["nzo_id"]] = State("waiting" if paused else "downloading", float(row.get("percentage") or 0) / 100, reason="paused in SABnzbd" if paused else "")
         for row in (await self._call("history", nzo_ids=names, limit=500))["history"]["slots"]:
             status = {"Completed": "done", "Failed": "failed"}.get(row["status"], "downloading")
-            said = re.split(r"\s*(?:-\s*)?https?://", row.get("fail_message") or "")[0]
+            said = _message(row.get("fail_message") or "")
             found[row["nzo_id"]] = State(status, 1.0, row.get("storage") or "", "the news servers do not have all of its parts" if "cannot be completed" in said else said)
         return {handle: state for handle, state in found.items() if handle in set(names.split(","))}
 
@@ -383,7 +388,7 @@ class Nzbget(Client):
         answer.raise_for_status()
         body = answer.json()
         if body.get("error"):
-            raise Trouble(f"NZBGet refuses: {str(body['error'].get('message'))[:100]}")
+            raise Trouble(f"NZBGet refuses: {_message(body['error'].get('message'))}")
         return body["result"]
 
     async def test(self) -> str:

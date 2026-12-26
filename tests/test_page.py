@@ -153,6 +153,10 @@ async def test_from_the_first_visit_to_the_shelf(program, world, books, visit, s
         await turn(program)
         await ada.open("#/requests?state=done")
         await ada.sees(re.compile("In the library since"))
+        await ada.press(re.compile("The War of the Worlds"), "link")
+        await ada.page.locator("summary").press("Enter")
+        await ada.sees("Take")
+        await ada.look()
         await ada.open("#/?q=war+of+the+worlds&book=a:B000000001")
         await ada.sees("In the library")
         assert await ada.page.get_by_role("link", name="Open").get_attribute("href") == "https://listen.example/item/item-1"

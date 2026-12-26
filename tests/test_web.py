@@ -446,3 +446,25 @@ async def test_the_shelf_of_a_reader(program, page, world, tmp_path):
     await page.patch("/api/me", json={"shelf": "7"})
     assert (await page.post("/api/me/shelf", json={"book": "a:B000000002"})).status_code == 200
     assert world.shelved == [("ada", "31")]
+
+
+async def test_an_administrator_can_choose_another_copy(program, page, member, world):
+    world.offers = [GOOD]
+    world.owns(WORLDS["title"], WORLDS["authors"][0], WORLDS["minutes"])
+    program.store.keep("book:" + WORLDS["id"], WORLDS, 60)
+    ask = {"book": WORLDS["id"], "kinds": ["audiobook"], "again": True}
+    assert (await member.post("/api/requests", json=ask)).status_code == 422
+    (row,) = (await page.post("/api/requests", json=ask)).json()
+    assert row["state"] == "wanted"
+    number = row["id"]
+    program.desk.change(number, "done", finished=100, progress=1, place="old", link="old")
+    path = f"/api/requests/{number}"
+    await page.post(path + "/search", json={})
+    (release,) = (await page.get(path)).json()["releases"]
+    choice = {"release": release["id"]}
+    assert (await member.post(path + "/take", json=choice)).status_code == 404
+    answer = await page.post(path + "/take", json=choice)
+    assert answer.status_code == 200
+    changed = answer.json()
+    assert (changed["id"], changed["state"], changed["finished"], changed["progress"], changed["link"]) == (number, "downloading", 0, 0, "")
+    assert not program.desk.show(number)["place"] and len(world.jobs) == 1

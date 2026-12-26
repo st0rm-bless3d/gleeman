@@ -183,6 +183,10 @@ class Desk:
         self.change(number, "cancelled", "Cancelled.", finished=time.time())
         await self._drop(number, "cancelled")
 
+    def _can_reopen(self, row: dict[str, Any]) -> None:
+        if row["state"] not in OPEN and self.open_request(row["kind"], json.loads(row["book"])):
+            raise Wrong("There is a newer request for this book.")
+
     async def retry(self, number: int) -> None:
         """Search at once, also for releases that were refused before."""
         row = self.show(number)
@@ -190,13 +194,12 @@ class Desk:
             raise Wrong("The program is searching already.")
         if row["state"] not in ("missing", "wanted", "cancelled", "declined", "done"):
             raise Wrong("This book is on its way.")
-        if row["state"] not in OPEN and self.open_request(row["kind"], json.loads(row["book"])):
-            raise Wrong("There is a newer request for this book.")
+        self._can_reopen(row)
         self.later = {key: until for key, until in self.later.items() if key[0] != number}
         with self.store:
             self.store.run("DELETE FROM refused WHERE request = ?", number)
             self.store.run("DELETE FROM releases WHERE request = ?", number)
-            self.change(number, "wanted", "Searching again.", tries=1 if self._comes(row) else 0, finished=0)       # also before the book is out
+            self.change(number, "wanted", "Searching again.", tries=1 if self._comes(row) else 0, finished=0, place="", link="", progress=0)       # also before the book is out
         self.wake.set()
 
     async def take(self, number: int, release: int) -> None:
@@ -205,14 +208,17 @@ class Desk:
         found = self.store.one("SELECT * FROM releases WHERE id = ? AND request = ?", release, number)
         if found is None:
             raise Wrong("This release is not known any more. Search again.")
-        if number in self.busy or row["state"] in ("importing", "done"):
+        if number in self.busy or row["state"] == "importing":
             raise Wrong("This book is being filed already.")
+        self._can_reopen(row)
         self.busy.add(number)
         try:
             self.change(number, "wanted", f"{found['name']} was chosen by hand.")
             self.store.run(f"DELETE FROM refused AS x WHERE request = ? AND EXISTS (SELECT 1 FROM releases r WHERE r.id = ? AND {REFUSED})", number, release)
             await self._drop(number, "replaced by hand")
             if not await self._grab(row, found):
+                if row["state"] not in OPEN:
+                    self.store.change("requests", number, state=row["state"], note=row["note"], next=row["next"])
                 raise Wrong(self.store.value("SELECT text FROM events WHERE request = ? ORDER BY id DESC LIMIT 1", number))
         finally:
             self.busy.discard(number)
@@ -316,7 +322,7 @@ class Desk:
         with self.store:
             self.store.add("grabs", request=number, name=release["name"], size=release["size"], protocol=protocol, indexer=release["indexer"], key=release["key"],
                            client=program.service, handle=handle, state="downloading", started=now, moved=now, ours=int(ours))
-            self.change(number, "downloading", f"Downloading {release['name']} from {release['indexer']}.", progress=0, tries=0)
+            self.change(number, "downloading", f"Downloading {release['name']} from {release['indexer']}.", progress=0, tries=0, finished=0, place="", link="")
         return True
 
     # Downloading

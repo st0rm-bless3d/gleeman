@@ -18,6 +18,7 @@ Book requests for a household: ebooks, audiobooks and comics.
 ## Changes in 1.0.2
 
 - After refusing a recording, Gleeman skips other posts with the same name and size rounded to the nearest MB for that request.
+- Administrators can choose **Take** on a finished request. To start a new request for an owned book, send `again: true` to `POST /api/requests`.
 
 ## Install
 

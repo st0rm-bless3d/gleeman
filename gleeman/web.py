@@ -320,11 +320,11 @@ def create(program: Program, work: bool = True) -> FastAPI:
             found.append(book)
         return found
 
-    searches: dict[int, asyncio.Task[Any]] = {}
+    searches: dict[tuple[int, str], asyncio.Task[Any]] = {}
     recent: dict[int, deque[float]] = {}
 
     async def lookup(reader: int, request: Request, q: str, phase: str) -> Any:
-        """Cancel upstream HTTP calls when another search replaces this one or the browser leaves."""
+        """Cancel upstream HTTP calls when this browser searches for something else or leaves."""
         async def work() -> Any:
             if phase == "quick":
                 async with asyncio.timeout(2):
@@ -337,9 +337,10 @@ def create(program: Program, work: bool = True) -> FastAPI:
         if len(times) == times.maxlen and now - times[0] < 60:
             raise HTTPException(429, "Give the catalogue a moment.")
         times.append(now)
-        if previous := searches.get(reader):
+        browser = (reader, request.headers.get("user-agent", ""))
+        if previous := searches.get(browser):
             previous.cancel()
-        task = searches[reader] = asyncio.create_task(work())
+        task = searches[browser] = asyncio.create_task(work())
         try:
             while not task.done():
                 if await request.is_disconnected():
@@ -350,17 +351,18 @@ def create(program: Program, work: bool = True) -> FastAPI:
                 raise HTTPException(409, "The search has changed.")
             return task.result()
         finally:
-            if searches.get(reader) is task:
-                searches.pop(reader)
+            if searches.get(browser) is task:
+                searches.pop(browser)
             if not task.done():
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
 
     @app.get("/api/search")
-    async def search(user: Member, request: Request, q: str) -> list[Book]:
+    async def search(user: Member, q: str) -> list[Book]:
         if len(q.strip()) < 2:
             return []
-        return dress(await lookup(user["id"], request, q, "full"), user)
+        await shelves.ready()
+        return dress(await catalog.search(q), user)
 
     @app.get("/api/search/{phase}")
     async def matches(user: Member, request: Request, phase: str, q: str) -> dict[str, Any]:
@@ -394,7 +396,7 @@ def create(program: Program, work: bool = True) -> FastAPI:
         result = []
         count = max(1, min(limit, 100))
         for book in dress(news.books(store, user["id"]), user):
-            if book["has"]:
+            if "audiobook" in book["has"] or book["has"] and book["because"]["what"] != "narrator":
                 continue
             item = {field: book[field] for field in ("id", "title", "authors", "narrators", "released", "has", "asked", "because")}
             result.append(item | {"cover": "/api/cover/" + book["id"] if book["cover"] else "", "sample": book["sample"]})

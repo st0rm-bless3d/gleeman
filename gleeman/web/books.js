@@ -126,17 +126,23 @@ function showMatches(area, related, books, links, text) {
   }
   const cards = area.querySelector(".grid");
   if (!cards) return area.replaceChildren(grid(books));
-  const keep = new Map(books.map((book) => [book.id, book]));
+  const found = new Map(books.map((book) => [book.id, book]));
+  const shown = new Map();
   for (const node of [...cards.children]) {
-    const book = keep.get(node.dataset.book);
+    const book = found.get(node.dataset.book);
     if (!book) node.remove();
     else {
       node.querySelector("a").href = place(book);
-      keep.delete(book.id);
+      shown.set(book.id, node);
     }
   }
   cards.removeAttribute("aria-busy");
-  for (const book of keep.values()) cards.append(card(book));
+  // Cards stay where they are, unless another book is now the best match.
+  const order = cards.firstChild?.dataset.book === books[0].id ? new Set([...shown.keys(), ...found.keys()]) : found.keys();
+  [...order].forEach((id, index) => {
+    const node = shown.get(id) ?? card(found.get(id));
+    if (cards.children[index] !== node) cards.insertBefore(node, cards.children[index] ?? null);
+  });
 }
 
 function skeleton() {
@@ -231,7 +237,8 @@ function follow(what, name, key) {
     : button("Follow", async () => {
       const kinds = Object.keys(me.kinds).filter((kind) => !me.kinds[kind]);
       const { id } = await api("follows", { what, name, key, kinds: what === "narrator" ? [] : kinds.length ? kinds : ["ebook"] });
-      if (what !== "narrator") toast(`New books ${what === "author" ? `by ${name}` : `in ${name}`} are asked for by themselves.`);
+      toast(what !== "narrator" ? `New books ${what === "author" ? `by ${name}` : `in ${name}`} are asked for by themselves.`
+        : me.user.notify ? `You get a message when ${name} reads something new.` : "New recordings appear on the first page. For messages, add an address to your account.");
       draw({ id });
     }, { name: "bookmark" }));
   api("follows").then((rows) => {
@@ -294,8 +301,8 @@ function strip(title, address, promise, current, numbers) {
   return box;
 }
 
-const ask = async (book, kinds, again = false) => {
-  const made = await api("requests", { book: book.id, kinds, again, recording: kinds.includes("audiobook") ? book.recording : undefined });
+const ask = async (book, kinds) => {
+  const made = await api("requests", { book: book.id, kinds, recording: kinds.includes("audiobook") ? book.recording : undefined });
   const waits = made.some((request) => request.state === "asked");
   toast(waits ? "Asked. Somebody has to approve it." : book.released > new Date().toISOString().slice(0, 10) ? "Asked. The search begins when the book is out." : "Asked. The search has begun.");
   refresh();

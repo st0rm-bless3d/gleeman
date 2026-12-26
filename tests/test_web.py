@@ -7,6 +7,7 @@ from conftest import turn
 from test_desk import EMMA, GOOD, WORLDS
 from world import recording
 
+from gleeman.catalog import from_library
 from gleeman.libraries import Owned
 from gleeman.web import create
 
@@ -531,9 +532,10 @@ async def test_news_for_a_reader_requires_the_administrators_key(program, page, 
     monkeypatch.setattr(world, "_samples_audible_com", lambda *_: httpx.Response(200, content=b"abc", headers={"Content-Type": "audio/mpeg"}), raising=False)
     assert (await page.get("/api/sample/a:B000000123", headers=headers)).content == b"abc"
     assert (await page.get("/api/news?reader=bob", headers={"X-Api-Key": "invalid"})).status_code == 401
-    program.shelves.books = [Owned("ebook", "test", "Small Waves", ("Ann Lee",))]
-    program.shelves.by_word, program.shelves.by_asin = program.shelves._index(program.shelves.books)
-    assert (await member.get("/api/news")).json() == []
+    for kind, left in (("ebook", 1), ("audiobook", 0)):        # a narrator is news until the audiobook is here
+        program.shelves.books = [Owned(kind, "test", "Small Waves", ("Ann Lee",))]
+        program.shelves.by_word, program.shelves.by_asin = program.shelves._index(program.shelves.books)
+        assert len((await member.get("/api/news")).json()) == left
 
 
 async def test_new_search_cancels_the_old_catalogue_request(program, page, monkeypatch):
@@ -552,8 +554,12 @@ async def test_new_search_cancels_the_old_catalogue_request(program, page, monke
     monkeypatch.setattr(program.catalog, "search", delayed)
     old = asyncio.create_task(page.get("/api/search/full?q=slow"))
     await asyncio.wait_for(started.wait(), 2)
+    assert (await page.get("/api/search?q=fast")).status_code == 200
+    assert (await page.get("/api/search/full?q=fast", headers={"User-Agent": "another phone"})).status_code == 200
+    assert not stopped.is_set()
     assert (await page.get("/api/search/full?q=fast")).status_code == 200
     assert (await old).status_code == 409 and stopped.is_set()
+
 
 async def test_typeahead_reuses_an_answer_and_limits_catalogue_calls(program, page, member, world):
     world.recordings = [recording("B000000004", "Little Sky", "Mia Rain")]
@@ -563,7 +569,19 @@ async def test_typeahead_reuses_an_answer_and_limits_catalogue_calls(program, pa
     assert (await member.get("/api/search/local?q=little+sky")).json()["complete"]
     assert (await member.get("/api/search/quick?q=little+sky")).json()["books"] == [book]
     assert not world.calls
-    for _ in range(119):
-        await member.get("/api/search?q=little+sky")
-    assert (await member.get("/api/search?q=other")).status_code == 429
-    assert (await page.get("/api/search?q=other")).status_code == 200
+    for number in range(120):
+        await member.get(f"/api/search/full?q=word+{number}")
+    assert (await member.get("/api/search/full?q=other")).status_code == 429
+    assert (await page.get("/api/search/full?q=other")).status_code == 200
+
+
+async def test_an_ebook_shows_its_recording_when_it_is_opened(program, page, world):
+    await sign_in(page)
+    book = from_library({"key": "/works/OL7W", "title": "Quiet Hills", "author_name": ["Ann Lee"]}, "en")
+    program.catalog._remember([book])
+    world.recordings = [recording("B000000007", "Quiet Hills", "Ann Lee")]
+    opened = (await page.get("/api/book/w:OL7W")).json()
+    assert opened["id"] == "a:B000000007" and opened["audiobook"]
+    world.calls.clear()
+    assert (await page.get("/api/book/w:OL7W")).json()["id"] == "a:B000000007"
+    assert not world.calls

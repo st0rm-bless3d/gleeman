@@ -10,7 +10,7 @@ import httpx
 from gleeman import NAME
 from gleeman.config import Wrong
 
-HELP = "Write an address like https://ntfy.sh/my-topic, a Discord webhook, https://gotify.example/message?token=…, tgram://bot-token/chat-id or json+https://example/hook."
+HELP = "Write an address like https://ntfy.sh/my-topic, a Discord or Home Assistant webhook, https://gotify.example/message?token=…, tgram://bot-token/chat-id or json+https://example/hook."
 
 
 PUBLIC = ("ntfy.sh", "discord.com", "discordapp.com")
@@ -60,8 +60,8 @@ async def send(http: httpx.AsyncClient, address: str, title: str, text: str, lin
     if parts.scheme == "tgram":
         body = {"chat_id": parts.path.strip("/"), "text": f"{title}\n{text}\n{link}".strip()}
         answer = await http.post(f"https://api.telegram.org/bot{parts.netloc}/sendMessage", json=body, timeout=20)
-    elif address.startswith("json+"):
-        answer = await http.post(address[5:], json={"source": NAME, "title": title, "text": text, "link": link}, timeout=20)
+    elif address.startswith("json+") or "/api/webhook/" in parts.path:       # the second is Home Assistant
+        answer = await http.post(address.removeprefix("json+"), json={"source": NAME, "title": title, "text": text, "link": link}, timeout=20)
     elif "/api/webhooks/" in parts.path and (parts.hostname or "").endswith(("discord.com", "discordapp.com")):
         answer = await http.post(address, json={"username": NAME, "embeds": [{"title": title, "description": text, **({"url": link} if link else {})}]}, timeout=20)
     elif parts.path.endswith("/message") and "token" in parse_qs(parts.query):

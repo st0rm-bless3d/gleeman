@@ -67,6 +67,7 @@ FIELDS: dict[str, Field] = {
     "requests.both": Field("switch", False),
     "requests.limit": Field("number", 0, low=0, high=1000),
     "requests.never": Field("words", []),
+    "link": Field("url"),
     "notify.admins": Field("secret"),
     "access.header": Field(),
     "access.proxies": Field("networks", []),

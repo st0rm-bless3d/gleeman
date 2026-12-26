@@ -253,6 +253,12 @@ def _suggestions(result: dict[str, Any]) -> tuple[list[str], list[dict[str, str]
     return list(asins)[:50], links
 
 
+def _ahead(books: list[Book]) -> list[Book]:
+    """First what will come out, then the best known."""
+    today = date.today().isoformat()
+    return sorted(books, key=lambda book: (0, book["released"], 0) if book["released"] > today else (1, "", -book["ratings"]))
+
+
 def _relevance(book: Book, query: list[str]) -> float:
     # Whoever looks for "dune" does not mean "Mémoires d'une jeune fille".
     title, everything = words(book["title"]), _terms(book)
@@ -460,10 +466,12 @@ class Catalog:
         return book
 
     async def details(self, identity: str) -> Book | None:
-        """A shelf or series may have shown just one recording."""
+        """The list where the reader found the book may have shown just one recording, or none."""
         book = await self.book(identity)
-        if not book or not book.get("audiobook") or not book.get("authors") or len(book.get("recordings", [])) > 1:
+        if not book or not book.get("authors") or len(book.get("recordings", [])) > 1:
             return book
+        if not book.get("audiobook"):
+            return await self._with_recordings(book)
         key = f"voices:{self.settings['books.region']}:{self.settings['books.language']}:{identity}"
         if choices := self.store.recall(key):
             if len(choices) > 1:
@@ -481,6 +489,19 @@ class Catalog:
         self._remember([book])
         self.store.keep(key, book["recordings"], 86400)
         return book
+
+    async def _with_recordings(self, book: Book) -> Book:
+        key = self._key("spoken", book["id"])
+        if (known := self.store.recall(key)) is not None:
+            return known or book
+        try:
+            found = await self._recordings(title=main_title(book["title"]), author=book["authors"][0], num_results=30)
+        except (httpx.HTTPError, ValueError):
+            return book
+        joined = merge([book], [other for other in found if other["audiobook"] and same_work(book, other)])[0]
+        if not joined["audiobook"]:
+            return self.store.keep(key, {}, 86400) or book
+        return self.store.keep(key, self._remember([joined])[0], 86400)
 
     async def series(self, identity: str) -> list[Book]:
         """All books of an Audible series in reading order."""
@@ -509,27 +530,30 @@ class Catalog:
             return known
         pages = await asyncio.gather(*(self._recordings(author=name, num_results=50, products_sort_by=order, page=page) for order, page in (("BestSellers", 0), ("BestSellers", 1), ("-ReleaseDate", 0))))
         books = merge([book for page in pages for book in page if any(" ".join(words(author)) == wanted for author in book["authors"])], [])
-        today = date.today().isoformat()
-        books.sort(key=lambda book: (0, book["released"], 0) if book["released"] > today else (1, "", -book["ratings"]))
-        return self.store.keep(key, self._remember(books), 86400)
+        return self.store.keep(key, self._remember(_ahead(books)), 86400)
 
     async def by_narrator(self, name: str) -> list[Book]:
-        """Recent and forthcoming recordings that credit this reader."""
+        """What this reader has recorded: first what will come out, then the best known. The newest are always among them."""
         wanted = words(name)
         if not wanted:
             return []
         key = self._key("narrator", " ".join(wanted))
         if (known := self.store.recall(key)) is not None:
             return known
-        found: list[Book] = []
-        for page in range(2):
-            items = (await self._audible(narrator=name, num_results=50, products_sort_by="-ReleaseDate", page=page)).get("products") or []
-            found.extend(from_audible(item) for item in items if item.get("title") and _wanted_recording(item, self.settings["books.language"])
-                         and any(words(reader["name"]) == wanted for reader in item.get("narrators") or []))
-            if len(items) < 50:
-                break
-        books = sorted(found, key=lambda book: book["released"], reverse=True)
-        return self.store.keep(key, books, 86400)
+
+        async def page(order: str, number: int) -> dict[str, Any]:
+            return await self._audible(narrator=name, num_results=50, products_sort_by=order, page=number)
+
+        first = await page("-ReleaseDate", 0)
+        pages = min(8, math.ceil((first.get("total_results") or 0) / 50))
+        others = [("-ReleaseDate", 1)] if pages == 2 else [("-ReleaseDate", 1), *(("BestSellers", number) for number in range(pages))] if pages > 2 else []
+        found: dict[str, Book] = {}
+        for answer in [first, *await asyncio.gather(*(page(*other) for other in others))]:
+            for item in answer.get("products") or []:
+                if item.get("title") and _wanted_recording(item, self.settings["books.language"]) and any(words(reader["name"]) == wanted for reader in item.get("narrators") or []):
+                    book = from_audible(item)
+                    found[book["id"]] = book
+        return self.store.keep(key, _ahead(list(found.values())), 86400)
 
     async def shelves(self) -> list[dict[str, str]]:
         """The names of the shelves on the first page."""

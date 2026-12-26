@@ -51,6 +51,7 @@ UPGRADES: list[str] = [SCHEMA, """
 CREATE TABLE news(
   follow INTEGER NOT NULL REFERENCES follows ON DELETE CASCADE, identity TEXT NOT NULL, released TEXT NOT NULL, book TEXT NOT NULL,
   PRIMARY KEY(follow, identity)) WITHOUT ROWID;
+UPDATE follows SET checked = 0;
 """]
 
 

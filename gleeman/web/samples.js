@@ -7,6 +7,7 @@ const missing = new Set();
 let current;
 let loading = false;
 const dock = h("div", { class: "sample-dock" });
+const voices = (names) => names.length ? names.slice(0, 2).join(", ") + (names.length > 2 ? " and others" : "") : "Audiobook";
 
 export function stopSample() {
   current = null;
@@ -119,15 +120,15 @@ export function listen(book) {
     } else update();
   }
   function show(entry) {
-    speaker.replaceChildren(...(entry.narrators.length ? ["read by ", ...entry.narrators.flatMap((name, index) =>
-      [index ? ", " : "", h("a", { href: `#/narrator/${encodeURIComponent(name)}` }, name)])] : ["Audiobook"]));
+    const readers = entry.narrators.slice(0, 4).flatMap((name, index) => [index ? ", " : "read by ", h("a", { href: `#/narrator/${encodeURIComponent(name)}` }, name)]);
+    speaker.replaceChildren(...(readers.length ? readers : ["Audiobook"]), entry.narrators.length > 4 ? " and others" : "");
     for (const button of list.children) button.setAttribute("aria-pressed", String(button.dataset.edition === entry.id));
   }
   if (editions.length > 1) {
     for (const entry of editions) {
       const facts = [entry.dramatized && "Dramatized", entry.minutes && duration(entry.minutes), entry.year].filter(Boolean).join(" · ");
       list.append(h("button", { type: "button", "data-edition": entry.id, onclick: () => select(entry) }, icon("check"),
-        h("span", { class: "grow" }, entry.narrators.join(", ") || "Audiobook"), h("span", {}, facts)));
+        h("span", { class: "grow" }, voices(entry.narrators)), h("span", {}, facts)));
     }
     if (selected.id !== book.id && !book.asked.audiobook) book.recording = selected.id;
   }

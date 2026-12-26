@@ -38,7 +38,7 @@ const GROUPS = [
   ["Requests", "", "", [
     ["requests.both", "Always ask for both formats", "Whoever asks for a book gets the ebook and the audiobook."], ["requests.limit", "Open requests per member", "0 means no limit."],
     ["requests.never", "Never fetch", "One title, series or author per line. “audiobook: name” means only the audiobook."]]],
-  ["Messages for administrators", "notify", "", [["notify.admins", "Address", "ntfy, Discord, Gotify, tgram:// or json+https://"]]],
+  ["Messages", "notify", "", [["notify.admins", "For administrators", "ntfy, Discord, Gotify, Home Assistant, tgram:// or json+https://"], ["link", "Address of this page", "https://gleeman.example.com, for links in messages"]]],
   ["Sign-in proxy", "", "For Authelia, Authentik and others. The header counts only when it comes from one of the listed addresses. Enter the address of any other reverse proxy too, or wrong passwords of one visitor lock out the others.", [
     ["access.header", "Header with the name", "Remote-User"], ["access.proxies", "Addresses of the proxy", "172.18.0.5 or 172.18.0.0/16"], ["access.admins", "Administrators", "One name per line"]]],
 ];
@@ -83,7 +83,7 @@ function form([title, test, text, fields], all) {
       for (const { key, wrong } of lines) wrong.textContent = error.fields?.[key] ?? "";
       throw error;
     }
-    if (test === "notify") {
+    if (test === "notify" && "notify.admins" in changed) {
       const input = lines[0].node.querySelector("input");
       input.value = "";
       input.placeholder = changed["notify.admins"] ? "Set. Type to replace it" : "";

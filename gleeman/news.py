@@ -21,15 +21,19 @@ from gleeman.words import title_key, words
 log = logging.getLogger("gleeman.news")
 
 
+def _today() -> date:
+    return date.fromtimestamp(time.time())
+
+
 def _window() -> tuple[str, str]:
-    today = date.fromtimestamp(time.time())
-    return (today - timedelta(days=90)).isoformat(), (today + timedelta(days=60)).isoformat()
+    return (_today() - timedelta(days=90)).isoformat(), (_today() + timedelta(days=60)).isoformat()
 
 
 def books(store: Store, user: int) -> list[Book]:
-    """One entry per book even if a reader follows both its author and its series."""
-    rows = store.all("SELECT n.book, f.what, f.name FROM follows f JOIN news n ON n.follow = f.id "
-                     "WHERE f.user = ? AND n.released BETWEEN ? AND ? ORDER BY n.released DESC, f.id, n.identity", user, *_window())
+    """First what is out, then what is coming. One entry per book, even if a reader follows both its author and its series."""
+    today = _today().isoformat()
+    rows = store.all("SELECT n.book, f.what, f.name FROM follows f JOIN news n ON n.follow = f.id WHERE f.user = ? AND n.released BETWEEN ? AND ? "
+                     "ORDER BY n.released > ?, abs(julianday(n.released) - julianday(?)), f.id, n.identity", user, *_window(), today, today)
     found: dict[str, Book] = {}
     for row in rows:
         book = json.loads(row["book"])
@@ -66,7 +70,7 @@ async def follow(desk: requests.Desk, user: dict[str, Any], what: str, name: str
     found = await _lookup(desk.catalog, what, name, key)
     if not found:
         raise Wrong("Nothing is known about this name.")
-    today = date.fromtimestamp(time.time()).isoformat()
+    today = _today().isoformat()
     known = {book["id"] if what == "narrator" else title_key(book["title"]) for book in found if book["released"] <= today}
     key = key if what == "series" else " ".join(words(name))
     with desk.store as store:
@@ -77,7 +81,7 @@ async def follow(desk: requests.Desk, user: dict[str, Any], what: str, name: str
 
 
 async def _ask(desk: requests.Desk, row: dict[str, Any], user: dict[str, Any], found: list[Book], known: set[str]) -> None:
-    soon = (date.fromtimestamp(time.time()) + timedelta(days=180)).isoformat()
+    soon = (_today() + timedelta(days=180)).isoformat()
     for book in found:
         key = title_key(book["title"])
         if key in known or book["released"] > soon or len(book["authors"]) > 3:       # not every collection with one story of an author
@@ -93,13 +97,15 @@ async def _ask(desk: requests.Desk, row: dict[str, Any], user: dict[str, Any], f
 
 
 def _announce(desk: requests.Desk, user: dict[str, Any], released: list[Book]) -> None:
-    region = AUDIBLE[desk.settings["books.region"]]
-    links = [f"https://www.audible.{region}/pd/{quote(book['asin'], safe='')}" for book in released]
+    here, region = desk.settings["link"], AUDIBLE[desk.settings["books.region"]]
+    links = [f"{here}/#/?book={quote(book['id'], safe='')}" if here else f"https://www.audible.{region}/pd/{quote(book['asin'], safe='')}" for book in released]
     lines = [f"{book['title']} by {', '.join(book['authors'])}" for book in released]
-    if len(lines) == 1:
-        desk.tell_reader(user, "New recording", lines[0], links[0])
+    if len(released) == 1:
+        desk.tell_reader(user, f"New from {released[0]['because']}", lines[0], links[0])
+    elif here:
+        desk.tell_reader(user, "New recordings", "\n".join(f"{line}, read by {book['because']}" for line, book in zip(lines, released, strict=True)), f"{here}/")
     else:
-        desk.tell_reader(user, "New recordings", "\n\n".join(f"{line}\n{link}" for line, link in zip(lines, links, strict=True)), links[0])
+        desk.tell_reader(user, "New recordings", "\n\n".join(f"{line}, read by {book['because']}\n{link}" for line, book, link in zip(lines, released, links, strict=True)), links[0])
 
 
 async def check(desk: requests.Desk) -> None:
@@ -125,7 +131,7 @@ async def check(desk: requests.Desk) -> None:
             start = date.fromtimestamp(row["created"]).isoformat()
             for book in found:
                 if book["id"] not in known and start <= book["released"] <= today:
-                    messages.setdefault(row["user"], {})[book["id"]] = book
+                    messages.setdefault(row["user"], {})[book["id"]] = book | {"because": row["name"]}
                     known.add(book["id"])
         else:
             await _ask(desk, row, user, found, known)

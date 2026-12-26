@@ -198,7 +198,7 @@ async def test_all_other_pages(program, world, books, visit, size):
 
         program.settings.save({"notify.admins": "https://ntfy.sh/updates"})
         await ada.open("#/settings")
-        messages = ada.page.locator("form", has_text="Messages for administrators")
+        messages = ada.page.locator("form", has_text="For administrators")
         await messages.get_by_role("button", name="Remove").click()
         await ada.look()
         assert not program.settings["notify.admins"]

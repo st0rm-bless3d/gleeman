@@ -78,6 +78,7 @@ def test_half_a_change_is_none():
     ("https://discord.com/api/webhooks/1/abc", {"path": "/api/webhooks/1/abc", "username": "Gleeman", "embeds": [{"title": "Title", "description": "Text", "url": "https://x.example"}]}),
     ("tgram://123:abc/-42", {"path": "/bot123:abc/sendMessage", "chat_id": "-42", "text": "Title\nText\nhttps://x.example"}),
     ("json+https://somewhere.example/hook", {"path": "/hook", "source": "Gleeman", "title": "Title", "text": "Text", "link": "https://x.example"}),
+    ("https://somewhere.example/api/webhook/abc", {"path": "/api/webhook/abc", "source": "Gleeman", "title": "Title", "text": "Text", "link": "https://x.example"}),
     ("https://somewhere.example/message?token=abc", {"path": "/message", "title": "Title", "message": "Text", "priority": 5, "extras": {"client::notification": {"click": {"url": "https://x.example"}}}}),
 ])
 async def test_each_kind_of_message(world, address, body):

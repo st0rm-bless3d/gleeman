@@ -11,39 +11,24 @@ Book requests for a household: ebooks, audiobooks and comics.
 - Follows authors, series and narrators
 - Fills Kobo shelves in Calibre-Web
 - Comics through Mylar3
-- Approval for members, messages by ntfy, Discord, Gotify or Telegram
+- Approval for members, messages by ntfy, Discord, Gotify, Telegram or Home Assistant
 
 ![Book, requests and refused releases](docs/phone.webp)
 
 ## New in 1.2.0
 
-Start typing a title, author, series or narrator. Results appear after two letters. Press Enter to search comics.
-
-Tap a narrator to see their recordings. **Follow** sends one message on release day to your notification address, even when several recordings come out. Casts of more than five are skipped. Following an author or series still requests new books.
-
-**New for you** shows recent and upcoming books from your follows. It covers the past 90 days and the next 60, and skips books already in the library.
+- Results appear while you type a title, author, series or narrator.
+- Tap a narrator to see their recordings. **Follow** sends one message on the day something new comes out. Recordings with more than five readers are skipped.
+- **New for you** shows what your authors, series and narrators released in the past 90 days and what comes in the next 60.
+- Messages can go to Home Assistant. With `link` set they open the book in Gleeman.
 
 ![A narrator’s recordings and samples](docs/narrator.webp)
 
 ## New in 1.1.0
 
-Tap play on a cover to hear the narrator. Open the book to compare recordings and ask for the one you like. Gleeman looks for that narrator and checks the running time after download. It streams the sample through your server without saving it. If Audible has no sample, pressing play searches Apple for a matching preview.
+Tap play on a cover to hear the narrator. Open the book to compare recordings and ask for the one you like. Gleeman looks for that narrator and checks the running time after the download. Samples come from Audible or Apple through your server and are not saved.
 
 ![Choosing a narrator on a phone](docs/sample.webp)
-
-## Changes in 1.0.2
-
-- Numbered collections match ordinals and digits. Catalog results, manual selection and ebook checks keep volumes apart.
-- Another edition of an owned book shows as in the library.
-- After refusing a recording, Gleeman skips other posts with the same name and size rounded to the nearest MB for that request.
-- Administrators can choose **Take** on a finished request. To start a new request for an owned book, send `again: true` to `POST /api/requests`.
-- Members can use a private notification server only in the folder the administrator selected.
-- Sessions expire after 60 days of inactivity. Account and settings responses show whether a notification address is set. Validation errors omit submitted values. Download errors omit service URLs.
-- A malformed indexer result no longer discards the other releases.
-- File downloads stay on the configured Prowlarr server. Torrent links can still redirect to magnets. Gleeman refuses truncated torrent files.
-- EPUB checks reject duplicate or unsafe archive paths and XML document types. MOBI checks read only the header and metadata record.
-- Filing and cleanup skip downloads reached through symbolic links or parent directory references. Use separate download and library folders.
-- Library covers use the same host and size limits as covers on the page, including after redirects.
 
 ## Install
 
@@ -103,6 +88,7 @@ Set them on the page, or as `GLEEMAN_PROWLARR_URL` for `prowlarr.url`. `_FILE` a
 | `requests.limit` | `0` | Open requests per member |
 | `requests.never` | | Titles, series or authors to refuse; `audiobook:name` for audiobooks only |
 | `notify.admins` | | See below |
+| `link` | | Address of this page, for links in messages |
 | `access.header`, `.proxies`, `.admins` | | See below |
 
 Environment only: `GLEEMAN_DATA` (`/data`), `GLEEMAN_PORT` (`8270`), `GLEEMAN_LOG` (`INFO`).
@@ -111,17 +97,15 @@ Environment only: `GLEEMAN_DATA` (`/data`), `GLEEMAN_PORT` (`8270`), `GLEEMAN_LO
 
 **Single sign-on** (Authelia, Authentik). Also set `access.header`, for example `Remote-User`. It only counts from `access.proxies`. Accounts are created on first visit.
 
-**Messages.** `https://ntfy.sh/topic`, a Discord webhook, `https://gotify.example.com/message?token=…`, `tgram://bot-token/chat-id`, or `json+https://…` (administrators only). Use **Remove** to clear a saved address.
+**Messages.** `https://ntfy.sh/topic`, a Discord webhook, `https://gotify.example.com/message?token=…`, `tgram://bot-token/chat-id`, a Home Assistant webhook like `http://homeassistant:8123/api/webhook/<id>`, or `json+https://…` (administrators only). In Home Assistant the automation gets `trigger.json.title`, `.text` and `.link`. Members can use a private server once `notify.admins` points to it. **Remove** clears a saved address.
 
-**API.** Create a key on the page and send it as `X-Api-Key`. Calls are listed at `/api/openapi.json`, health at `/health`.
+**API.** Create a key on the page and send it as `X-Api-Key`. Calls are listed at `/api/openapi.json`, health at `/health`. An administrator's key can read the news of another reader: `GET /api/news?reader=NAME`.
 
 **Lost password.** `docker exec -it gleeman python -m gleeman password <name>`
 
-`GET /api/news?limit=12` returns the reader's newest releases first, with covers and sample availability. An administrator's key can add `reader=NAME`. Use the same key for `/api/cover/{id}` and `/api/sample/{id}`.
-
 ## Privacy
 
-After two letters, Audible receives the words typed so far. Searches go to Audible's catalogue, [Open Library](https://openlibrary.org) and your indexers.
+From the second letter on, Audible's catalogue receives what you type. Searches also go to [Open Library](https://openlibrary.org) and your indexers.
 
 ## Development
 

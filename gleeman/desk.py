@@ -16,7 +16,7 @@ from typing import Any
 import httpx
 
 from gleeman import checks, importer, notify
-from gleeman.catalog import Book, Catalog, key_of
+from gleeman.catalog import Book, Catalog, key_of, load_cover
 from gleeman.config import Settings, Wrong
 from gleeman.downloaders import NAMES, State, client, fetch
 from gleeman.indexers import Gone, Prowlarr, Trouble, trouble
@@ -474,12 +474,8 @@ class Desk:
         return place
 
     async def _cover(self, book: Book) -> bytes:
-        try:
-            answer = await self.http.get(book["cover"].replace("_SL500_", "_SL1000_"), timeout=20, follow_redirects=True) if book.get("cover") else None
-            good = answer is not None and answer.status_code == 200 and answer.headers.get("content-type", "").startswith("image/jpeg") and len(answer.content) > 2000
-            return answer.content if good and answer is not None else b""
-        except httpx.HTTPError:
-            return b""
+        data = await load_cover(self.http, book["cover"].replace("_SL500_", "_SL1000_"), jpeg=True) if book.get("cover") else b""
+        return data if len(data) > 2000 else b""
 
     async def _announce(self, kind: str, place: Path) -> None:
         if kind == "audiobook" and self.settings["audiobookshelf.url"]:

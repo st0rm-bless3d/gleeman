@@ -19,6 +19,7 @@ from gleeman.words import last_name, main_title, same_book, title_key, words
 log = logging.getLogger("gleeman.catalog")
 Book = dict[str, Any]
 
+COVER_HOSTS = re.compile(r"(?:m\.media-amazon\.com|images-na\.ssl-images-amazon\.com|covers\.openlibrary\.org|(?:[\w-]+\.)*archive\.org|comicvine\.gamespot\.com)")
 AUDIBLE = {"us": "com", "uk": "co.uk", "ca": "ca", "au": "com.au", "in": "in", "de": "de", "fr": "fr", "es": "es", "it": "it", "jp": "co.jp"}
 LANGUAGES = {"english": "en", "german": "de", "french": "fr", "spanish": "es", "italian": "it", "dutch": "nl", "portuguese": "pt", "swedish": "sv", "danish": "da",
              "norwegian": "no", "polish": "pl", "japanese": "ja"}
@@ -29,6 +30,32 @@ FIELDS = "key,title,subtitle,author_name,first_publish_year,cover_i,edition_coun
 BESIDE = re.compile(r"\b(?:summary|summaries|study guide|workbook|analysis of|review of|companion to|coloring book|colouring book|trivia|quiz|conversation starters|"
                     r"notes on|key takeaways|sparknotes|cliffsnotes|book club kit|teacher'?s guide|journal|calendar|tarot|sampler|excerpt|preview edition)\b", re.I)
 SET = re.compile(r"\b(?:box(?:ed)? ?set|books? collection|collection set|\d+[- ]books?|books? \d+\s*[-–&]\s*\d+|omnibus|bundle|complete (?:series|collection))\b|\s/\s|\w/\w.*/", re.I)
+
+
+async def load_cover(http: httpx.AsyncClient, address: str, *, jpeg: bool = False) -> bytes:
+    """Use the same hosts and size limit for the page and the library."""
+    try:
+        async with asyncio.timeout(30):
+            url = httpx.URL(address)
+            for _ in range(5):
+                if url.scheme != "https" or url.port is not None or url.userinfo or not COVER_HOSTS.fullmatch(url.host):
+                    return b""
+                async with http.stream("GET", url, timeout=20, follow_redirects=False) as answer:
+                    if answer.has_redirect_location:
+                        url = url.join(answer.headers["location"])
+                        continue
+                    kind = answer.headers.get("content-type", "").partition(";")[0].lower()
+                    if answer.status_code != 200 or not kind.startswith("image/") or jpeg and kind != "image/jpeg":
+                        return b""
+                    data = bytearray()
+                    async for piece in answer.aiter_bytes():
+                        if len(data) + len(piece) > 5_000_000:
+                            return b""
+                        data.extend(piece)
+                    return bytes(data)
+    except (httpx.HTTPError, httpx.InvalidURL, TimeoutError, ValueError):
+        pass
+    return b""
 
 
 def _plain(text: str | None) -> str:

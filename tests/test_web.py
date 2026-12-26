@@ -489,3 +489,18 @@ async def test_notification_addresses_are_write_only(page):
     await page.patch("/api/me", json={"notify": address})
     assert (await page.get("/api/settings")).json()["notify.admins"]["value"] is True
     assert (await page.get("/api/me")).json()["user"]["notify"] is True
+
+
+async def test_filed_covers_follow_the_same_rules_as_page_covers(program, monkeypatch):
+    calls = []
+
+    def respond(request):
+        calls.append(request.url.host)
+        if len(calls) == 1:
+            return httpx.Response(302, headers={"Location": "https://elsewhere.example/image.jpg"})
+        return httpx.Response(200, headers={"Content-Type": "image/jpeg"}, content=b"x" * 3000)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        monkeypatch.setattr(program.desk, "http", http)
+        assert not await program.desk._cover(WORLDS)
+        assert calls == ["m.media-amazon.com"]

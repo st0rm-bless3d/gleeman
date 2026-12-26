@@ -9,7 +9,6 @@ import re
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Annotated, Any
-from urllib.parse import urlsplit
 
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
@@ -20,7 +19,7 @@ from pydantic import BaseModel, Field
 
 from gleeman import AGENT, NAME, VERSION, notify
 from gleeman.accounts import Accounts, User
-from gleeman.catalog import Book, Catalog, key_of
+from gleeman.catalog import Book, Catalog, key_of, load_cover
 from gleeman.comics import Comics
 from gleeman.config import Settings, Wrong
 from gleeman.desk import KINDS, OPEN, Desk
@@ -33,7 +32,6 @@ from gleeman.words import counted, same_book
 log = logging.getLogger("gleeman.web")
 PAGES = Path(__file__).with_name("web")
 COOKIE = NAME.lower()
-COVER_HOSTS = re.compile(r"(?:m\.media-amazon\.com|images-na\.ssl-images-amazon\.com|covers\.openlibrary\.org|(?:[\w-]+\.)*archive\.org|comicvine\.gamespot\.com)")
 HEADERS = {
     "Content-Security-Policy": "default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'",
     "X-Content-Type-Options": "nosniff", "Referrer-Policy": "same-origin", "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Resource-Policy": "same-origin"}
@@ -363,7 +361,7 @@ def create(program: Program, work: bool = True) -> FastAPI:
         file = program.folder / "covers" / name
         if not file.is_file():
             found = store.recall("book:" + identity)
-            data = await load_cover(found["cover"]) if found and found.get("cover") else b""
+            data = await load_cover(program.http, found["cover"]) if found and found.get("cover") else b""
             if not data:
                 raise HTTPException(404, "There is no cover.")
             file.parent.mkdir(exist_ok=True)
@@ -371,28 +369,6 @@ def create(program: Program, work: bool = True) -> FastAPI:
             part.write_bytes(data)
             os.replace(part, file)
         return FileResponse(file, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=2592000"})
-
-    async def load_cover(address: str) -> bytes:
-        for _ in range(5):
-            parts = urlsplit(address)
-            if parts.scheme != "https" or not COVER_HOSTS.fullmatch(parts.hostname or ""):
-                return b""
-            try:
-                async with program.http.stream("GET", address, timeout=20) as answer:
-                    if answer.is_redirect:
-                        address = str(httpx.URL(address).join(answer.headers.get("location", "")))
-                        continue
-                    if answer.status_code != 200 or not answer.headers.get("content-type", "").startswith("image/"):
-                        return b""
-                    data = b""
-                    async for piece in answer.aiter_bytes():
-                        data += piece
-                        if len(data) > 5_000_000:
-                            return b""
-                    return data
-            except httpx.HTTPError:
-                return b""
-        return b""
 
     # Requests
 

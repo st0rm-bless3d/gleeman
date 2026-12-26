@@ -18,17 +18,12 @@ Book requests for a household: ebooks, audiobooks and comics.
 ## New in 1.2.0
 
 - Results appear while you type a title, author, series or narrator.
+- Tap play on a cover to hear the narrator. Open the book to compare recordings and ask for the one you like: Gleeman looks for that narrator and checks the running time after the download. Samples come from Audible or Apple through your server and are not saved.
 - Tap a narrator to see their recordings. **Follow** sends one message on the day something new comes out. Recordings with more than five readers are skipped.
 - **New for you** shows what your authors, series and narrators released in the past 90 days and what comes in the next 60.
 - Messages can go to Home Assistant. With `link` set they open the book in Gleeman.
 
-![A narrator’s recordings and samples](docs/narrator.webp)
-
-## New in 1.1.0
-
-Tap play on a cover to hear the narrator. Open the book to compare recordings and ask for the one you like. Gleeman looks for that narrator and checks the running time after the download. Samples come from Audible or Apple through your server and are not saved.
-
-![Choosing a narrator on a phone](docs/sample.webp)
+![Choosing a narrator on a phone](docs/sample.webp) ![A narrator’s recordings and samples](docs/narrator.webp)
 
 ## Install
 

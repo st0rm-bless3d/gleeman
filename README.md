@@ -21,6 +21,7 @@ Book requests for a household: ebooks, audiobooks and comics.
 - Administrators can choose **Take** on a finished request. To start a new request for an owned book, send `again: true` to `POST /api/requests`.
 - Sessions expire after 60 days of inactivity. Account and settings responses show whether a notification address is set. Validation errors omit submitted values.
 - File downloads stay on the configured Prowlarr server. Torrent links can still redirect to magnets.
+- EPUB checks reject duplicate or unsafe archive paths and XML document types. MOBI checks read only the header and metadata record.
 - Filing and cleanup skip downloads reached through symbolic links or parent directory references. Use separate download and library folders.
 - Library covers use the same host and size limits as covers on the page, including after redirects.
 

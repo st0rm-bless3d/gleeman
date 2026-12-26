@@ -220,3 +220,27 @@ def test_a_link_is_not_a_download(tmp_path):
     link.symlink_to(source)
     with pytest.raises(Refused):
         ebook(link, EMMA)
+
+
+def test_epub_metadata_cannot_declare_entities(tmp_path):
+    root = '<container><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>'
+    data = " " * 5100 + '<!DOCTYPE container [<!ENTITY label "sample">]>' + root
+    book = media.epub(tmp_path / "copy.epub", "Emma", "Jane Austen", more={"META-INF/container.xml": data})
+    with pytest.raises(Refused):
+        read_epub(book)
+
+
+def test_epub_skips_ambiguous_archive_names(tmp_path):
+    book = media.epub(tmp_path / "copy.epub", "Emma", "Jane Austen", more={"../other": "test"})
+    with pytest.raises(Refused):
+        read_epub(book)
+
+
+def test_mobi_only_reads_the_metadata_record(tmp_path, monkeypatch):
+    book = media.mobi(tmp_path / "test.mobi", "Emma", "Jane Austen")
+
+    def whole_file(_):
+        pytest.fail("read the entire book")
+
+    monkeypatch.setattr(type(book), "read_bytes", whole_file)
+    assert ebook(book, EMMA).format == "mobi"

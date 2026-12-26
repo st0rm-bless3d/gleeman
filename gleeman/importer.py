@@ -9,14 +9,13 @@ import re
 import secrets
 import shutil
 import time
-import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 from typing import Any
 from xml.sax.saxutils import escape, quoteattr
 
 from gleeman import NAME
-from gleeman.checks import Contents, read_epub
+from gleeman.checks import Contents, epub_package, read_epub
 from gleeman.words import full_title, same_person, title_key
 
 log = logging.getLogger("gleeman.importer")
@@ -116,9 +115,8 @@ def corrected_epub(source: Path, target: Path, book: Book) -> bool:
     title, authors, _ = read_epub(source)
     right = title_key(title) == title_key(book["title"]) and bool(authors) and all(any(same_person(author, other) for other in book["authors"]) for author in authors)
     with zipfile.ZipFile(source) as old:
-        container = ET.fromstring(old.read("META-INF/container.xml")).find(".//{*}rootfile")
-        name = container.get("full-path", "") if container is not None else ""
-        data = old.read(name).decode("utf-8-sig")
+        name, package_data = epub_package(old)
+        data = package_data.decode("utf-8-sig")
         series = [] if "calibre:series" in data or "belongs-to-collection" in data else _series(book)
         if right and not series:
             return False

@@ -446,3 +446,61 @@ async def test_the_shelf_of_a_reader(program, page, world, tmp_path):
     await page.patch("/api/me", json={"shelf": "7"})
     assert (await page.post("/api/me/shelf", json={"book": "a:B000000002"})).status_code == 200
     assert world.shelved == [("ada", "31")]
+
+
+async def test_an_administrator_can_choose_another_copy(program, page, member, world):
+    world.offers = [GOOD]
+    world.owns(WORLDS["title"], WORLDS["authors"][0], WORLDS["minutes"])
+    program.store.keep("book:" + WORLDS["id"], WORLDS, 60)
+    ask = {"book": WORLDS["id"], "kinds": ["audiobook"], "again": True}
+    assert (await member.post("/api/requests", json=ask)).status_code == 422
+    (row,) = (await page.post("/api/requests", json=ask)).json()
+    assert row["state"] == "wanted"
+    number = row["id"]
+    program.desk.change(number, "done", finished=100, progress=1, place="old", link="old")
+    path = f"/api/requests/{number}"
+    await page.post(path + "/search", json={})
+    (release,) = (await page.get(path)).json()["releases"]
+    choice = {"release": release["id"]}
+    assert (await member.post(path + "/take", json=choice)).status_code == 404
+    answer = await page.post(path + "/take", json=choice)
+    assert answer.status_code == 200
+    changed = answer.json()
+    assert (changed["id"], changed["state"], changed["finished"], changed["progress"], changed["link"]) == (number, "downloading", 0, 0, "")
+    assert not program.desk.show(number)["place"] and len(world.jobs) == 1
+
+
+async def test_a_dormant_session_cannot_be_renewed_before_cleanup(page, clock):
+    await sign_in(page)
+    clock.go(days=61)
+    assert (await page.get("/api/me")).json()["user"] is None
+
+
+async def test_validation_errors_omit_the_submitted_fields(page):
+    answer = await page.post("/api/login", json={"password": "sample input"})
+    assert answer.status_code == 422
+    assert "sample input" not in answer.text
+
+
+async def test_notification_addresses_are_write_only(page):
+    await sign_in(page)
+    address = "https://ntfy.sh/synthetic-topic"
+    await page.put("/api/settings", json={"notify.admins": address})
+    await page.patch("/api/me", json={"notify": address})
+    assert (await page.get("/api/settings")).json()["notify.admins"]["value"] is True
+    assert (await page.get("/api/me")).json()["user"]["notify"] is True
+
+
+async def test_filed_covers_follow_the_same_rules_as_page_covers(program, monkeypatch):
+    calls = []
+
+    def respond(request):
+        calls.append(request.url.host)
+        if len(calls) == 1:
+            return httpx.Response(302, headers={"Location": "https://elsewhere.example/image.jpg"})
+        return httpx.Response(200, headers={"Content-Type": "image/jpeg"}, content=b"x" * 3000)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        monkeypatch.setattr(program.desk, "http", http)
+        assert not await program.desk._cover(WORLDS)
+        assert calls == ["m.media-amazon.com"]

@@ -9,17 +9,17 @@ import re
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Annotated, Any
-from urllib.parse import urlsplit
 
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from gleeman import AGENT, NAME, VERSION, notify
 from gleeman.accounts import Accounts, User
-from gleeman.catalog import Book, Catalog, key_of
+from gleeman.catalog import Book, Catalog, key_of, load_cover, same_work
 from gleeman.comics import Comics
 from gleeman.config import Settings, Wrong
 from gleeman.desk import KINDS, OPEN, Desk
@@ -27,14 +27,12 @@ from gleeman.downloaders import NAMES, client
 from gleeman.indexers import Prowlarr, Trouble, trouble
 from gleeman.libraries import Audiobookshelf, CalibreWeb, Shelves
 from gleeman.samples import sample
-from gleeman.store import Store
-from gleeman.words import counted, same_book
+from gleeman.store import SESSION_LIFETIME, Store
+from gleeman.words import counted
 
 log = logging.getLogger("gleeman.web")
 PAGES = Path(__file__).with_name("web")
 COOKIE = NAME.lower()
-MONTHS = 60 * 86400
-COVER_HOSTS = re.compile(r"(?:m\.media-amazon\.com|images-na\.ssl-images-amazon\.com|covers\.openlibrary\.org|(?:[\w-]+\.)*archive\.org|comicvine\.gamespot\.com)")
 HEADERS = {
     "Content-Security-Policy": "default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'",
     "X-Content-Type-Options": "nosniff", "Referrer-Policy": "same-origin", "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Resource-Policy": "same-origin"}
@@ -152,6 +150,11 @@ def create(program: Program, work: bool = True) -> FastAPI:
         answer.headers.setdefault("Cache-Control", "no-store" if request.url.path.startswith("/api/") else "no-cache")
         return answer
 
+    @app.exception_handler(RequestValidationError)
+    async def invalid(_: Request, error: RequestValidationError) -> Response:
+        # Validation errors can include the entire submitted account form.
+        return JSONResponse({"error": "Check the request fields.", "detail": [{"loc": item["loc"], "type": item["type"]} for item in error.errors()]}, 422)
+
     @app.exception_handler(Wrong)
     async def wrong(_: Request, error: Wrong) -> Response:
         detail = error.args[0] if error.args else "Something is wrong."
@@ -198,7 +201,7 @@ def create(program: Program, work: bool = True) -> FastAPI:
     def signed_in(request: Request, user: User) -> Response:
         answer = JSONResponse({"name": user["name"]})
         secure = request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
-        answer.set_cookie(COOKIE, accounts.start(user), max_age=MONTHS, httponly=True, samesite="lax", secure=secure)
+        answer.set_cookie(COOKIE, accounts.start(user), max_age=SESSION_LIFETIME, httponly=True, samesite="lax", secure=secure)
         return answer
 
     @app.get("/health")
@@ -214,7 +217,7 @@ def create(program: Program, work: bool = True) -> FastAPI:
         waiting = store.value("SELECT count(*) FROM requests WHERE state = 'asked'") if user["role"] == "admin" else 0
         return {"name": NAME, "version": VERSION, "first": False, "waiting": waiting, "trouble": len(desk.trouble | shelves.trouble) if user["role"] == "admin" else 0,
                 "kinds": {kind: desk.able(kind) for kind in KINDS}, "comics": comics.ready, "both": settings["requests.both"],
-                "user": {"id": user["id"], "name": user["name"], "role": user["role"], "trusted": bool(user["trusted"]) or user["role"] == "admin", "notify": user["notify"], "shelf": user["shelf"] if calibreweb.ready else None, "password": bool(user["password"])}}
+                "user": {"id": user["id"], "name": user["name"], "role": user["role"], "trusted": bool(user["trusted"]) or user["role"] == "admin", "notify": bool(user["notify"]), "shelf": user["shelf"] if calibreweb.ready else None, "password": bool(user["password"])}}
 
     @app.post("/api/setup")
     async def setup(request: Request, body: Login) -> Response:
@@ -304,7 +307,7 @@ def create(program: Program, work: bool = True) -> FastAPI:
                 for kind in KINDS:
                     if owned := shelves.find(kind, original):
                         book["has"][kind] = owned.link
-                    row = next((row for row, other in asked if row["kind"] == kind and (row["key"] == key or same_book(book["title"], book["authors"], other["title"], other["authors"], (book["series"], other.get("series") or "")))), None)
+                    row = next((row for row, other in asked if row["kind"] == kind and (row["key"] == key or same_work(book, other))), None)
                     if row:
                         book["asked"][kind] = {name: row[name] for name in ("id", "state", "progress", "mine")}
                         if kind == "audiobook":
@@ -368,7 +371,7 @@ def create(program: Program, work: bool = True) -> FastAPI:
         file = program.folder / "covers" / name
         if not file.is_file():
             found = store.recall("book:" + identity)
-            data = await load_cover(found["cover"]) if found and found.get("cover") else b""
+            data = await load_cover(program.http, found["cover"]) if found and found.get("cover") else b""
             if not data:
                 raise HTTPException(404, "There is no cover.")
             file.parent.mkdir(exist_ok=True)
@@ -376,28 +379,6 @@ def create(program: Program, work: bool = True) -> FastAPI:
             part.write_bytes(data)
             os.replace(part, file)
         return FileResponse(file, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=2592000"})
-
-    async def load_cover(address: str) -> bytes:
-        for _ in range(5):
-            parts = urlsplit(address)
-            if parts.scheme != "https" or not COVER_HOSTS.fullmatch(parts.hostname or ""):
-                return b""
-            try:
-                async with program.http.stream("GET", address, timeout=20) as answer:
-                    if answer.is_redirect:
-                        address = str(httpx.URL(address).join(answer.headers.get("location", "")))
-                        continue
-                    if answer.status_code != 200 or not answer.headers.get("content-type", "").startswith("image/"):
-                        return b""
-                    data = b""
-                    async for piece in answer.aiter_bytes():
-                        data += piece
-                        if len(data) > 5_000_000:
-                            return b""
-                    return data
-            except httpx.HTTPError:
-                return b""
-        return b""
 
     # Requests
 
@@ -457,9 +438,7 @@ def create(program: Program, work: bool = True) -> FastAPI:
         found = listed(row, user) | {"events": store.all("SELECT at, text FROM events WHERE request = ? ORDER BY id DESC LIMIT 60", number)}
         if user["role"] == "admin":
             found["place"] = row["place"]
-            found["releases"] = store.all("SELECT r.id, r.name, r.size, r.protocol, r.indexer, r.seeders, r.score, r.format, r.kbps, r.collection, r.found, coalesce(x.reason, r.reason) AS reason "
-                                          "FROM releases r LEFT JOIN refused x ON x.request = r.request AND x.name = r.name AND x.size = r.size WHERE r.request = ? "
-                                          "ORDER BY coalesce(x.reason, r.reason) != '', r.score DESC LIMIT 100", number)
+            found["releases"] = desk.releases(number)
             found["grabs"] = store.all("SELECT name, size, protocol, indexer, client, state, progress, started, ended, reason FROM grabs WHERE request = ? ORDER BY id DESC", number)
         return found
 

@@ -38,6 +38,7 @@ def test_the_wanted_book(wanted, name, size):
 
 @pytest.mark.parametrize("wanted, name, size, reason", [
     (Wanted("ebook", "iOS 6 Programming Cookbook", ("Ada Writer",)), "iOS 7 Programming Cookbook - Ada Writer (epub)", 1, "another title"),
+    (Wanted("ebook", "The Outer Rim Archives Vol2", ("Ada Writer",)), "The Outer Rim Archives Vol3 - Ada Writer (epub)", 1, "another title"),
     (WORLDS, "H. G. Wells - The Time Machine (Unabridged) M4B", 190, "another title"),
     (WORLDS, "Jeff Wayne - The War of the Worlds MP3", 190, "by someone else: Jeff Wayne"),
     (WORLDS, "H. G. Wells - The War of the Worlds (BBC Radio Drama) MP3", 190, "a dramatization"),
@@ -60,6 +61,23 @@ def test_other_things(wanted, name, size, reason):
 
 def test_a_volume_number_in_the_name_must_be_the_right_one():
     assert judge(usenet("Edgar Rice Burroughs - Barsoom 03 (epub)"), Wanted("ebook", "Barsoom", ("Edgar Rice Burroughs",), "Barsoom", "1")).reason
+
+
+@pytest.mark.parametrize("series, number", [("", ""), ("The Year's Best Science Fiction", "30"), ("Annual Stories", "")])
+def test_ordinal_collection_needs_its_own_volume(series, number):
+    title = "The Year's Best Science Fiction"
+    wanted = Wanted("ebook", f"{title} - Thirtieth Annual Collection", ("Ada Writer",), series, number)
+    for ending in ("30", "030 epub", "Vol. 30", "- 30th Annual Collection", "- Thirtieth Annual Collection"):
+        assert judge(usenet(f"Ada Writer - {title} {ending} (epub)"), wanted).fits, ending
+    for ending in ("01", "01 epub", "(Book 1)", "- 31st Annual Collection", "- First Annual Collection", "01 - Thirtieth Annual Collection", ""):
+        assert not judge(usenet(f"Ada Writer - {title} {ending} (epub)"), wanted).fits, ending
+
+
+def test_numbered_releases_must_agree_even_when_the_title_matches():
+    wanted = Wanted("ebook", "The Outer Rim", ("Ada Writer",), "New Worlds", "02")
+    for name in ("The Outer Rim 01 epub", "New Worlds 01 - The Outer Rim", "The Outer Rim (Book 01)", "[Vol. 1] - The Outer Rim"):
+        assert not judge(usenet(f"Ada Writer - {name} (epub)"), wanted).fits, name
+    assert judge(usenet("Ada Writer - New Worlds 02 - The Outer Rim (epub)"), wanted).fits
 
 
 def test_collections_count_only_when_the_book_is_in_them():

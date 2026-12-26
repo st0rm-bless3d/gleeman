@@ -83,10 +83,22 @@ function form([title, test, text, fields], all) {
       for (const { key, wrong } of lines) wrong.textContent = error.fields?.[key] ?? "";
       throw error;
     }
+    if (test === "notify") {
+      const input = lines[0].node.querySelector("input");
+      input.value = "";
+      input.placeholder = changed["notify.admins"] ? "Set. Type to replace it" : "";
+      remove.hidden = !changed["notify.admins"];
+    }
     Object.keys(changed).forEach((key) => delete changed[key]);
     save.disabled = true;
     refresh(false);
   };
+  const remove = button("Remove", async () => {
+    changed["notify.admins"] = "";
+    await store();
+    toast("Removed.");
+  });
+  remove.hidden = !values["notify.admins"] || all["notify.admins"].fixed;
   const check = async () => {
     said.className = "said";
     said.textContent = "";
@@ -101,7 +113,7 @@ function form([title, test, text, fields], all) {
   };
   show();
   return h("form", { class: "group", onsubmit: act(async () => { await store(); toast("Saved."); }), autocomplete: "off" }, h("h2", {}, title), text && h("p", { class: "dim" }, text), lines.map(({ node }) => node), said,
-    h("div", { class: "row" }, fields.length > 0 && save, test && button("Test", check, { name: "refresh-cw" })));
+    h("div", { class: "row" }, fields.length > 0 && save, test === "notify" && remove, test && button("Test", check, { name: "refresh-cw" })));
 }
 
 function control(key, field, change) {
@@ -173,10 +185,15 @@ function keys() {
 
 export function account() {
   const { user } = me;
-  const notify = h("form", { class: "group", onsubmit: act(async (event) => { await api("me", { notify: event.target.elements.notify.value }, "PATCH"); await refresh(false); toast("Saved."); }) },
+  const saveAddress = async (notify) => {
+    await api("me", { notify }, "PATCH");
+    await refresh();
+    toast("Saved.");
+  };
+  const notify = h("form", { class: "group", onsubmit: act((event) => saveAddress(event.target.elements.notify.value)) },
     h("h2", {}, "Messages"), h("p", { class: "dim" }, user.role === "admin" ? "Where to tell you that a book has arrived: an ntfy topic, a Discord webhook, Gotify, or tgram://bot-token/chat." : "Where to tell you that a book has arrived: a topic on ntfy.sh, a Discord webhook, tgram://bot-token/chat, or the server your administrator uses."),
-    h("label", { class: "field" }, h("span", { class: "name" }, "Address"), h("input", { name: "notify", value: user.notify, placeholder: "https://ntfy.sh/my-books", spellcheck: "false", autocapitalize: "off" })),
-    h("div", { class: "row" }, h("button", { type: "submit", class: "main" }, "Save"), button("Test", async () => { await api("me/test", {}); toast("Sent."); }, { name: "send" })));
+    h("label", { class: "field" }, h("span", { class: "name" }, "Address"), h("input", { name: "notify", required: true, autocomplete: "off", placeholder: user.notify ? "Set. Type to replace it" : "https://ntfy.sh/my-books", spellcheck: "false", autocapitalize: "off" })),
+    h("div", { class: "row" }, h("button", { type: "submit", class: "main" }, "Save"), user.notify && button("Remove", () => saveAddress("")), button("Test", async () => { await api("me/test", {}); toast("Sent."); }, { name: "send" })));
   const password = user.password && h("form", { class: "group", onsubmit: act(async (event) => {
     const { old, password: next } = event.target.elements;
     await api("me", { old: old.value, password: next.value }, "PATCH");

@@ -9,14 +9,13 @@ import re
 import secrets
 import shutil
 import time
-import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 from typing import Any
 from xml.sax.saxutils import escape, quoteattr
 
 from gleeman import NAME
-from gleeman.checks import Contents, read_epub
+from gleeman.checks import Contents, epub_package, read_epub
 from gleeman.words import full_title, same_person, title_key
 
 log = logging.getLogger("gleeman.importer")
@@ -44,11 +43,20 @@ def place(template: str, book: Book) -> Path:
     return Path(*(part for part in parts if part)) if any(parts) else Path(clean(full_title(book["title"])) or "Untitled")
 
 
+def _destination(library: Path, template: str, book: Book) -> Path:
+    folder = library
+    for part in place(template, book).parts:
+        folder /= part
+        if folder.is_symlink():
+            raise OSError("A library folder is a symbolic link.")
+    return folder
+
+
 def _free(folder: Path) -> Path:
     """The folder itself, or "Title (2)" when it holds something already."""
     for number in range(1, 100):
         other = folder if number == 1 else folder.with_name(f"{folder.name} ({number})")
-        if not other.exists() or other.is_dir() and not any(other.iterdir()):
+        if not other.is_symlink() and (not other.exists() or other.is_dir() and not any(other.iterdir())):
             return other
     raise FileExistsError(folder)
 
@@ -61,7 +69,7 @@ def transfer(source: Path, target: Path) -> None:
     except OSError as error:
         if error.errno not in (errno.EXDEV, errno.EPERM, errno.EACCES, errno.EOPNOTSUPP, errno.EMLINK, errno.ENOSYS):
             raise
-    part = target.with_name(target.name + ".part")
+    part = target.with_name(f".{secrets.token_hex(8)}.part")
     try:
         shutil.copyfile(source, part)
         os.replace(part, target)
@@ -107,9 +115,8 @@ def corrected_epub(source: Path, target: Path, book: Book) -> bool:
     title, authors, _ = read_epub(source)
     right = title_key(title) == title_key(book["title"]) and bool(authors) and all(any(same_person(author, other) for other in book["authors"]) for author in authors)
     with zipfile.ZipFile(source) as old:
-        container = ET.fromstring(old.read("META-INF/container.xml")).find(".//{*}rootfile")
-        name = container.get("full-path", "") if container is not None else ""
-        data = old.read(name).decode("utf-8-sig")
+        name, package_data = epub_package(old)
+        data = package_data.decode("utf-8-sig")
         series = [] if "calibre:series" in data or "belongs-to-collection" in data else _series(book)
         if right and not series:
             return False
@@ -150,7 +157,7 @@ def corrected_epub(source: Path, target: Path, book: Book) -> bool:
 
 def store_audiobook(contents: Contents, library: Path, template: str, book: Book, cover: bytes = b"") -> Path:
     """Build the folder beside its final place and rename it, so that the library never sees half a book."""
-    folder = _free(library / place(template, book))
+    folder = _free(_destination(library, template, book))
     folder.parent.mkdir(parents=True, exist_ok=True)
     work = library / f".{NAME.lower()}-{secrets.token_hex(6)}"
     work.mkdir()
@@ -173,7 +180,7 @@ def store_audiobook(contents: Contents, library: Path, template: str, book: Book
 
 def store_ebook(contents: Contents, library: Path, template: str, book: Book) -> Path:
     source = contents.files[0]
-    folder = library / place(template, book) if template.strip() else library
+    folder = _destination(library, template, book) if template.strip() else library
     folder.mkdir(parents=True, exist_ok=True)
     name = clean(f"{full_title(book['title'])} - {(book['authors'] or ['Unknown'])[0]}")
     suffix = ".epub" if source.suffix.lower() == ".kepub" else source.suffix.lower()
@@ -183,7 +190,7 @@ def store_ebook(contents: Contents, library: Path, template: str, book: Book) ->
             break
         target = folder / f"{name} ({number}){suffix}"
     if source.suffix.lower() == ".epub":
-        part = target.with_name(target.name + ".part")
+        part = target.with_name(f".{secrets.token_hex(8)}.part")
         try:
             if corrected_epub(source, part, book):
                 os.replace(part, target)

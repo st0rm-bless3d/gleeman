@@ -108,7 +108,7 @@ function releases(row, load) {
         h("span", { class: "dim small facts" }, h("span", {}, icon(release.protocol === "usenet" ? "newspaper" : "magnet"), release.indexer), h("span", {}, size(release.size)), release.format && h("span", {}, release.format.toUpperCase()),
           release.kbps > 0 && h("span", {}, `${release.kbps} kbit/s`), release.seeders != null && h("span", {}, `${release.seeders} seeders`)),
         release.reason && h("span", { class: "why" }, release.reason)),
-      ["importing", "done", "asked"].includes(row.state) ? null : button("Take", async () => {
+      ["importing", "asked"].includes(row.state) ? null : button("Take", async () => {
         if (release.reason && !confirm(`This release was refused: ${release.reason}. Take it anyway?`)) return;
         await api(`requests/${row.id}/take`, { release: release.id });
         toast("The download has begun.");

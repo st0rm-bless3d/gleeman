@@ -13,7 +13,7 @@ import time
 from typing import Any
 
 from gleeman.config import Settings, Wrong
-from gleeman.store import Store
+from gleeman.store import SESSION_LIFETIME, Store
 
 User = dict[str, Any]
 COST = {"n": 2**15, "r": 8, "p": 1, "maxmem": 64 * 1024 * 1024}
@@ -121,8 +121,14 @@ class Accounts:
         if not token:
             return None
         row = self.store.one(f"SELECT u.*, t.seen AS last FROM {table} t JOIN users u ON u.id = t.user WHERE t.token = ?", digest(token))
-        if row and time.time() - row.pop("last") > 300:
-            now = time.time()
+        if not row:
+            return None
+        now = time.time()
+        age = now - row.pop("last")
+        if table == "sessions" and age >= SESSION_LIFETIME:
+            self.end(token)
+            return None
+        if age > 300:
             self.store.run(f"UPDATE {table} SET seen = ? WHERE token = ?", now, digest(token))
             self.store.change("users", row["id"], seen=now)
         return row

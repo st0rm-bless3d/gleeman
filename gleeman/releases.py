@@ -5,9 +5,9 @@ from __future__ import annotations
 import difflib
 import math
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
-from gleeman.words import full_title, last_name, main_title, subtitle, words
+from gleeman.words import TENS, UNITS, full_title, last_name, main_title, subtitle, words
 
 SMALL = frozenset("a an the and of".split())
 AUDIO = frozenset("m4b mp3 m4a aac flac opus ogg aax aaxc audiobook audiobooks audio unabridged unabr abridged abr kbps narrated narrator nmr audible "
@@ -59,7 +59,12 @@ SEVERAL = re.compile(r"\b(?:books?|bks?|vols?|volumes?|parts?|titles?|novels?)?\
 COLLECTION = re.compile(r"\b(?:collection|collected|omnibus|box ?set|boxed set|boxset|bundle|trilogy|tetralogy|quartet|anthology|saga|(?:complete|entire|whole) (?:\w+ )?(?:series|works|novels)|"
                         r"series (?:complete|collection)|megapack|siterip|\d+ (?:books|audiobooks|ebooks|novels))\b", re.I)
 SEGMENT = re.compile(r"\s+[-–—~|]+\s*|\s*[-–—~|]+\s+|[\[\](){}<>|~:;\"“”/\\]+|\bby\b|,\s+", re.I)
-NUMBERED = re.compile(r"(?:^|\s)(?:(?:book|bk|band|buch|vol|volume|part|pt|no|nr|number|tome|libro)\s*)?0*(\d{1,3})$")
+ORDINALS = dict(zip("zeroth first second third fourth fifth sixth seventh eighth ninth tenth eleventh twelfth thirteenth fourteenth fifteenth sixteenth seventeenth eighteenth nineteenth".split(), UNITS, strict=True))
+ORDINALS.update({word[:-1] + "ieth": word for word in TENS})
+ORDINAL = re.compile(rf"\b({'|'.join(ORDINALS)})\b|\b(\d{{1,3}})(?:st|nd|rd|th)\b")
+PLACE = r"(?:book|bk|band|buch|vol|volume|part|pt|no|nr|number|tome|libro)\s*"
+NUMBERED = re.compile(rf"\b(?:{PLACE})?(\d{{1,3}})\b(?! (?:kbps|kbit|k|kb|mb|gb|khz|hz|edition)\b)")
+VOLUME = re.compile(rf"\b(?:{PLACE}(\d{{1,3}})\b|(\d{{1,3}})(?=$| (?:annual|collection)\b))")
 
 
 @dataclass(frozen=True)
@@ -122,7 +127,6 @@ class Verdict:
     format: str = ""
     kbps: int = 0
     collection: bool = False
-    notes: list[str] = field(default_factory=list)
 
     @property
     def fits(self) -> bool:
@@ -142,17 +146,29 @@ def _core(text: list[str]) -> list[str]:
     return [word for word in text if word not in SMALL]
 
 
+def _title_words(text: str) -> list[str]:
+    """Treat 'thirty-first', '31st' and '031' alike without changing catalog keys."""
+    text = ORDINAL.sub(lambda match: match[2] or ORDINALS[match[1]], text.lower())
+    return [word.lstrip("0") or "0" if word.isdigit() else word for word in words(text)]
+
+
+def volume(title: str) -> str:
+    """The volume marked in the title, including an annual collection's ordinal."""
+    found = VOLUME.search(" ".join(_title_words(title)))
+    return found[1] or found[2] if found else ""
+
+
 def _series(name: str) -> list[str]:
-    text = _core(words(main_title(name)))
+    text = _core(_title_words(main_title(name)))
     return text[:-1] if len(text) > 1 and text[-1] in ("series", "trilogy", "saga", "cycle", "novels") else text
 
 
 def _spoken(text: list[str], title: list[str]) -> bool:
     if text == title:
         return True
-    if [word for word in text if word.isdigit()] != [word for word in title if word.isdigit()]:
-        return False
     ours, theirs = " ".join(title), " ".join(text)
+    if re.findall(r"\d+", ours) != re.findall(r"\d+", theirs):
+        return False
     return len(ours) >= 12 and abs(len(ours) - len(theirs)) <= 2 and difflib.SequenceMatcher(None, ours, theirs).ratio() >= 0.94
 
 
@@ -162,17 +178,22 @@ class _Reader:
     def __init__(self, wanted: Wanted):
         self.wanted = wanted
         title = full_title(wanted.title)
-        first, second = _core(words(main_title(title))) or words(main_title(title)), _core(words(subtitle(title)))
+        first, second = _core(_title_words(main_title(title))) or words(main_title(title)), _core(_title_words(subtitle(title)))
         self.series = _series(wanted.series)
         self.is_series = bool(self.series) and first == self.series
+        self.volume = volume(wanted.title) or volume(wanted.subtitle) or (first[-1] if first and first[-1].isdigit() and second else "")
+        self.main = first[:-1] if first and first[-1] == self.volume else first
+        self.number = re.sub(r"^0+(?=\d)", "", wanted.number.strip()) or self.volume or ("1" if self.is_series and not second else "")
         # "Zodiac Academy: The Awakening" may be filed under "The Awakening", but never under "Zodiac Academy" alone.
-        self.titles = [text for text in ((first + second) if second else [], second if len(second) > 1 or second and self.is_series else [],
-                                         first if not (second and self.is_series) else []) if text]
+        self.titles = [first + second] if first or second else []
+        if second and not self.volume and (len(second) > 1 or self.is_series):
+            self.titles.append(second)
+        if first and second and (self.volume or not self.is_series):
+            self.titles.append(first)
         self.second = second
         self.authors = [words(author) for author in wanted.authors]
         self.last_names = {last_name(author) for author in wanted.authors} - {""}
         self.known = {word for text in (wanted.subtitle, wanted.series, *wanted.also, *wanted.authors, *wanted.narrators) for word in words(text)} | set(second)
-        self.number = re.sub(r"^0+(?=\d)", "", wanted.number.strip()) or ("1" if self.is_series and not second else "")
 
     def names_author(self, name: list[str]) -> bool:
         return bool(self.last_names & set(name)) or any(len(last) > 6 and last in "".join(name) for last in self.last_names)
@@ -186,12 +207,34 @@ class _Reader:
                         return self._drop_authors(before + after if not before or not after else before)
         return text
 
+    def parts(self, segments: list[str]) -> list[list[str]]:
+        return [_core(self._drop_authors(_title_words(raw))) for raw in segments]
+
+    def different_volume(self, parts: list[list[str]]) -> bool:
+        """An explicit volume disagreement cannot be overridden by a matching subtitle."""
+        if not self.number:
+            return False
+        for part in parts:
+            for prefix in (self.main, self.series):
+                if prefix and part[:len(prefix)] == prefix:
+                    part = part[len(prefix):]
+                    break
+            else:
+                if not NUMBERED.fullmatch(" ".join(part)):
+                    continue
+            if (number := NUMBERED.match(" ".join(part))) and number[1] != self.number:
+                return True
+        return False
+
     def title_in(self, segments: list[str]) -> tuple[str, str]:
         """("exact", ""), ("other", the longer title) or ("", "")."""
+        parts = self.parts(segments)
+        if self.different_volume(parts):
+            return "", ""
         other = ""
         for place, raw in enumerate(segments):
-            text = self._drop_authors(words(raw))
-            follows = words(segments[place + 1]) if place + 1 < len(segments) else []
+            text = parts[place]
+            follows = parts[place + 1] if place + 1 < len(parts) else []
             for title in self.titles:
                 found = self._title_in(text, title, follows)
                 if found == "exact":
@@ -208,16 +251,18 @@ class _Reader:
 
     @staticmethod
     def _named(segments: list[str], text: list[str]) -> bool:
-        return " ".join(text) in " ".join(_core(words(" ".join(segments))))
+        return " ".join(text) in " ".join(_core(_title_words(" ".join(segments))))
 
-    def _title_in(self, text: list[str], title: list[str], follows: list[str]) -> str:
-        core, length = _core(text), len(title)
+    def _title_in(self, core: list[str], title: list[str], follows: list[str]) -> str:
+        length = len(title)
         for start in range(len(core) - length + 1):
             if not _spoken(core[start:start + length], title):
                 continue
             before, after = core[:start], core[start + length:]
-            number = self._number(before) or self._number(after[:2]) or (self._number(follows) if not after and NUMBERED.fullmatch(" ".join(follows)) else "")
-            if number and number != (self.number or "1") and (title == self.series or not self.series):
+            numbers = [match[1] for match in (NUMBERED.fullmatch(" ".join(before[-1:])), NUMBERED.match(" ".join(after or follows))) if match]
+            if self.volume and self.volume not in title and self.volume not in numbers:
+                return "other"
+            if any(number != (self.number or "1") for number in numbers) and (self.number or title == self.series or not self.series):
                 return "other"
             # Everything after the first word about the file belongs to the file.
             cut = next((place for place, word in enumerate(after) if word in NOISE or re.fullmatch(r"(?:19|20)\d\d|\d+(?:kbps|kbit|k|kb|mb)", word)), len(after))
@@ -227,16 +272,11 @@ class _Reader:
     def _explained(self, word: str) -> bool:
         return word in self.known or word in NOISE or word in PLACES or re.fullmatch(r"\d+(?:kbps|kbit|k|kb|mb|gb|khz|hz|cbr|vbr)?", word) is not None
 
-    @staticmethod
-    def _number(text: list[str]) -> str:
-        found = NUMBERED.search(" ".join(text)) if text else None
-        return found.group(1) if found and 0 < int(found.group(1)) < 100 else ""
-
     def stranger(self, segments: list[str]) -> str:
         """A part of the name that is neither the title nor about the file: another author, or another title."""
         title = {word for text in self.titles for word in text}
         for raw in segments:
-            text = words(raw)
+            text = _title_words(raw)
             left = [word for word in text if not self._explained(word) and word not in SMALL and word not in title and word not in GENRES]
             if len(left) >= 2 or len(text) - len(SMALL & set(text)) == 1 and left and len(left[0]) > 3:
                 return raw.strip()
@@ -272,6 +312,11 @@ def _kind(name: list[str], release: Release, wanted: Wanted) -> str:
     if any(7000 <= number < 8000 for number in release.categories):
         return "ebook" if megabytes < 60 else "audiobook"
     return "ebook" if 0 < megabytes < 15 else "audiobook" if megabytes > 60 else ""
+
+
+def different_volume(name: str, wanted: Wanted) -> bool:
+    reader = _Reader(wanted)
+    return reader.different_volume(reader.parts(SEGMENT.split(_tidy(name))))
 
 
 def judge(release: Release, wanted: Wanted, preferences: Preferences = Preferences(), reader: _Reader | None = None) -> Verdict:
@@ -322,12 +367,10 @@ def judge(release: Release, wanted: Wanted, preferences: Preferences = Preferenc
     if result.reason:
         return result
     if collection and match == "exact" and not several:
-        result.notes.append("maybe a collection")
         result.score -= 20
     if several:
         result.collection = True
     if result.collection:
-        result.notes.append("a collection")
         result.score -= 60
     if reader.stranger(segments):
         result.score -= 10
@@ -342,7 +385,6 @@ def _judge_sound(result: Verdict, wanted: Wanted, preferences: Preferences, tidy
         result.reason = "another narrator"
         return
     if voice:
-        result.notes.append("chosen narrator")
         result.score += 80
     if not wanted.dramatized and not preferences.dramatized and DRAMATIZED.search(tidy) and not DRAMATIZED.search(wanted.title):
         result.reason = "a dramatization"
@@ -358,7 +400,6 @@ def _judge_sound(result: Verdict, wanted: Wanted, preferences: Preferences, tidy
             result.reason = f"too small for {wanted.minutes // 60} h {wanted.minutes % 60} min"
             return
         if real > 700 and result.format != "flac":
-            result.notes.append("much larger than the book")
             result.score -= 40
         result.kbps = result.kbps or round(real)
     if result.kbps:

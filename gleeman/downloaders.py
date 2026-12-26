@@ -54,7 +54,10 @@ def _end(data: bytes, at: int) -> int:
     colon = data.index(b":", at, at + 12)
     if not data[at:colon].isdigit():        # int() also takes "-3", and the reading would go back and forth for ever
         raise ValueError
-    return colon + 1 + int(data[at:colon])
+    end = colon + 1 + int(data[at:colon])
+    if end > len(data):
+        raise ValueError
+    return end
 
 
 def torrent_hash(data: bytes) -> str:
@@ -62,15 +65,20 @@ def torrent_hash(data: bytes) -> str:
     try:
         if data[:1] != b"d":
             raise ValueError
-        at = 1
+        at, info = 1, b""
         while data[at:at + 1] != b"e":
+            if not data[at:at + 1].isdigit():
+                raise ValueError
             value = _end(data, at)
             end = _end(data, value)
             if data[at:value] == b"4:info":
+                if info or data[value:value + 1] != b"d":
+                    raise ValueError
                 info = data[value:end]
-                # Version 2 torrents without the old piece list are known by the shortened SHA-256.
-                return hashlib.sha1(info, usedforsecurity=False).hexdigest() if b"6:pieces" in info else hashlib.sha256(info).hexdigest()[:40]
             at = end
+        if info and at == len(data) - 1:
+            # Version 2 torrents without the old piece list are known by the shortened SHA-256.
+            return hashlib.sha1(info, usedforsecurity=False).hexdigest() if b"6:pieces" in info else hashlib.sha256(info).hexdigest()[:40]
     except (ValueError, IndexError, RecursionError):
         pass
     raise Gone("The source sent a damaged torrent file.")
@@ -84,14 +92,20 @@ def magnet_hash(link: str) -> str:
     return text.lower() if len(text) == 40 else base64.b32decode(text.upper()).hex()
 
 
-async def fetch(http: httpx.AsyncClient, link: str, protocol: str, name: str) -> Parcel:
+async def fetch(http: httpx.AsyncClient, link: str, protocol: str, name: str, source: str) -> Parcel:
     """Load a release's file. Prowlarr answers some links with a redirect to a magnet link. Raises Gone when another try makes no sense, and Trouble when it does."""
     try:
+        base = httpx.URL(source)
         async with asyncio.timeout(PATIENCE):     # every search waits for this
             for _ in range(6):
-                if link.startswith("magnet:"):
+                if protocol == "torrent" and link.startswith("magnet:"):
                     return Parcel("magnet", name, link=link, hash=magnet_hash(link))
-                async with http.stream("GET", link, timeout=httpx.Timeout(20, read=150), follow_redirects=False) as answer:
+                url = httpx.URL(link)
+                if url.userinfo or url.scheme not in ("http", "https") or (url.scheme, url.netloc) != (base.scheme, base.netloc):
+                    raise Gone("The download address is outside Prowlarr.")
+                if not url.path.startswith(base.path.rstrip("/") + "/") or ".." in url.path.split("/"):
+                    raise Gone("The download address is outside Prowlarr.")
+                async with http.stream("GET", url, timeout=httpx.Timeout(20, read=150), follow_redirects=False) as answer:
                     if answer.is_redirect:
                         link = urljoin(link, answer.headers["location"])
                         _ = urlsplit(link).port    # raises for an address that no connection can go to
@@ -99,11 +113,12 @@ async def fetch(http: httpx.AsyncClient, link: str, protocol: str, name: str) ->
                     if answer.status_code in (404, 410):
                         raise Gone("The source does not have it any more.")
                     answer.raise_for_status()
-                    data = b""
+                    content = bytearray()
                     async for part in answer.aiter_bytes():
-                        data += part
-                        if len(data) > LARGEST:
+                        if len(content) + len(part) > LARGEST:
                             raise Gone("The source sent a file that is far too large.")
+                        content.extend(part)
+                    data = bytes(content)
                 if protocol == "torrent":
                     return Parcel("torrent", name, data=data, hash=torrent_hash(data))
                 if b"<nzb" not in data[:4000]:
@@ -116,6 +131,11 @@ async def fetch(http: httpx.AsyncClient, link: str, protocol: str, name: str) ->
     except (httpx.HTTPError, httpx.InvalidURL, KeyError) as error:
         raise trouble("The source", error) from None
     raise Trouble("The source sent us round in circles.")
+
+
+def _message(text: Any) -> str:
+    """Addresses in a download error can contain credentials."""
+    return re.split(r"(?:https?|magnet):", str(text), maxsplit=1, flags=re.I)[0].rstrip(" -")[:150]
 
 
 def _file_name(parcel: Parcel) -> str:
@@ -150,12 +170,13 @@ class Client:
     async def _sweep(self, place: str, name: str) -> None:
         """Usenet programs forget a complete download but leave its files, so remove the folder or the single file that has the name of the download."""
         path = Path(self.settings.local_path(place))
+        if not self.settings.safe_download(path):
+            return
         its = re.compile(re.escape(name) + r"(?:[ ._(#-]{1,3}\d{1,3}\)?)?")          # both add a number when the name exists already
         if name.casefold() == self.category.casefold():
             return
-        shared = [Path(self.settings[f"{kind}s.folder"] or "/") for kind in ("ebook", "audiobook")] + [Path(ours) for _, ours in self.settings["paths"]]
         for own in (path, path.parent) if len(re.findall(r"\w+", name)) > 1 else (path,):        # "complete" may be the folder of all downloads
-            if len(name) > 2 and len(own.parts) > 2 and its.fullmatch(own.stem if own.is_file() else own.name) and not any(folder.is_relative_to(own) for folder in shared):
+            if len(name) > 2 and len(own.parts) > 2 and its.fullmatch(own.stem if own.is_file() else own.name) and (own == path or self.settings.safe_download(own)):
                 if own.is_file():
                     own.unlink()
                 else:
@@ -221,7 +242,7 @@ class Transmission(Client):
         answer.raise_for_status()
         body = answer.json()
         if body.get("result") != "success":
-            raise Trouble(f"Transmission refuses: {str(body.get('result'))[:100]}")
+            raise Trouble(f"Transmission refuses: {_message(body.get('result'))}")
         return body.get("arguments") or {}
 
     async def test(self) -> str:
@@ -241,7 +262,7 @@ class Transmission(Client):
             complete = row["metadataPercentComplete"] >= 1 and row["leftUntilDone"] == 0 and row["status"] not in (1, 2)
             status, reason = ("done", "") if complete else ("waiting", "paused in Transmission") if row["status"] == 0 else ("waiting", "in the queue of Transmission") if row["status"] == 3 else ("downloading", "")
             if row["error"] == 3 and not complete:      # errors 1 and 2 come from the tracker and often pass; 3 is a local one
-                status, reason = "stuck", f"Transmission reports: {row['errorString'][:150]}"
+                status, reason = "stuck", f"Transmission reports: {_message(row['errorString'])}"
             found[row["hashString"]] = State(status, row["percentDone"], f"{row['downloadDir'].rstrip('/')}/{row['name']}", reason)
         return found
 
@@ -269,7 +290,7 @@ class Deluge(Client):
                     raise Trouble("Deluge's web page is not connected to its daemon.")
                 await self._raw("web.connect", hosts[0][0])
         if error:
-            raise Trouble(f"Deluge refuses: {str(error.get('message'))[:100]}")
+            raise Trouble(f"Deluge refuses: {_message(error.get('message'))}")
         return body.get("result")
 
     async def _raw(self, method: str, *values: Any) -> Any:
@@ -299,7 +320,7 @@ class Deluge(Client):
         found = {}
         for handle, row in rows.items():
             if row:
-                status, reason = {"Error": ("stuck", f"Deluge reports: {row['message'][:150]}"), "Paused": ("waiting", "paused in Deluge"), "Queued": ("waiting", "in the queue of Deluge")}.get(row["state"], ("downloading", ""))
+                status, reason = {"Error": ("stuck", f"Deluge reports: {_message(row['message'])}"), "Paused": ("waiting", "paused in Deluge"), "Queued": ("waiting", "in the queue of Deluge")}.get(row["state"], ("downloading", ""))
                 if row["is_finished"] and row["state"] not in ("Checking", "Moving", "Error"):
                     status, reason = "done", ""
                 found[handle] = State(status, row["progress"] / 100, f"{row['save_path'].rstrip('/')}/{row['name']}", reason)
@@ -319,7 +340,7 @@ class Sabnzbd(Client):
         answer.raise_for_status()
         body = answer.json()
         if body.get("status") is False and query.get("name") != "delete":       # it is only gone already
-            raise Trouble(f"SABnzbd refuses: {str(body.get('error') or 'no reason given')[:100]}")
+            raise Trouble(f"SABnzbd refuses: {_message(body.get('error') or 'no reason given')}")
         return body
 
     async def test(self) -> str:
@@ -344,7 +365,7 @@ class Sabnzbd(Client):
             found[row["nzo_id"]] = State("waiting" if paused else "downloading", float(row.get("percentage") or 0) / 100, reason="paused in SABnzbd" if paused else "")
         for row in (await self._call("history", nzo_ids=names, limit=500))["history"]["slots"]:
             status = {"Completed": "done", "Failed": "failed"}.get(row["status"], "downloading")
-            said = re.split(r"\s*(?:-\s*)?https?://", row.get("fail_message") or "")[0]
+            said = _message(row.get("fail_message") or "")
             found[row["nzo_id"]] = State(status, 1.0, row.get("storage") or "", "the news servers do not have all of its parts" if "cannot be completed" in said else said)
         return {handle: state for handle, state in found.items() if handle in set(names.split(","))}
 
@@ -367,7 +388,7 @@ class Nzbget(Client):
         answer.raise_for_status()
         body = answer.json()
         if body.get("error"):
-            raise Trouble(f"NZBGet refuses: {str(body['error'].get('message'))[:100]}")
+            raise Trouble(f"NZBGet refuses: {_message(body['error'].get('message'))}")
         return body["result"]
 
     async def test(self) -> str:

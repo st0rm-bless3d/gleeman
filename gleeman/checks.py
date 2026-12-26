@@ -10,12 +10,12 @@ import xml.etree.ElementTree as ET
 import zipfile
 from collections import Counter
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 import mutagen
 
-from gleeman.releases import AUDIO, DRAMATIZED, NOISE, SMALL, Wanted, _Reader
+from gleeman.releases import AUDIO, DRAMATIZED, NOISE, SMALL, Wanted, _Reader, different_volume
 from gleeman.words import full_title, last_name, main_title, same_person, words
 
 log = logging.getLogger("gleeman.checks")
@@ -48,11 +48,12 @@ class Contents:
     files: list[Path]
     format: str = ""
     minutes: float = 0
-    notes: list[str] = field(default_factory=list)
 
 
 def _files(place: Path) -> list[Path]:
     """The files of a download. Raises OSError when a part of it may not be read, which says nothing about the release."""
+    if place.is_symlink():
+        raise Refused("the download is a symbolic link")
     if place.is_file():
         found = [place]
     elif place.is_dir():
@@ -85,8 +86,8 @@ def _length(path: Path) -> float:
         return 0.0
 
 
-def _near(minutes: float, lengths: Iterable[int], low: float = 0.9, high: float = 1.12) -> bool:
-    return any(low <= minutes / length <= high for length in lengths if length)
+def _near(minutes: float, lengths: Iterable[int]) -> bool:
+    return any(0.9 <= minutes / length <= 1.12 for length in lengths if length)
 
 
 def _span(seconds: float) -> str:
@@ -167,8 +168,8 @@ def ebook(place: Path, wanted: Wanted, pdf: bool = False) -> Contents:
     reasons = []
     for path in sorted(texts, key=lambda path: (TEXT[path.suffix.lower()], path.stat().st_size), reverse=True):
         try:
-            notes = _read(path, wanted)
-            return Contents([path], path.suffix.lower().lstrip("."), notes=notes)
+            _read(path, wanted)
+            return Contents([path], path.suffix.lower().lstrip("."))
         except Refused as error:
             reasons.append(str(error))
         except Exception as error:      # a damaged file may fail in any way
@@ -177,7 +178,7 @@ def ebook(place: Path, wanted: Wanted, pdf: bool = False) -> Contents:
     raise Refused(reasons[0])
 
 
-def _read(path: Path, wanted: Wanted) -> list[str]:
+def _read(path: Path, wanted: Wanted) -> None:
     kind = path.suffix.lower()
     if path.stat().st_size < 3000:
         raise Refused("the file is almost empty")
@@ -185,19 +186,19 @@ def _read(path: Path, wanted: Wanted) -> list[str]:
         title, authors, text = read_epub(path)
     elif kind in (".mobi", ".azw", ".azw3"):
         title, authors, text = read_mobi(path)
-    elif kind == ".pdf":
-        with path.open("rb") as file:
-            if not file.read(1024).lstrip().startswith(b"%PDF-"):
-                raise Refused("the file is damaged")
-        return []
     else:
-        return []
+        if kind == ".pdf":
+            with path.open("rb") as file:
+                if not file.read(1024).lstrip().startswith(b"%PDF-"):
+                    raise Refused("the file is damaged")
+        return
     language = guess_language(text)
     if language and language != wanted.language and wanted.language in WORD_SETS:
         raise Refused("it is in another language")
+    if title and different_volume(title, wanted):
+        raise Refused("it is a different volume")
     if title and authors and wanted.authors and not _agrees(title, authors, text, wanted):
         raise Refused(f"it is \"{title[:60]}\" by {authors[0][:40]}")
-    return []
 
 
 def _agrees(title: str, authors: list[str], text: str, wanted: Wanted) -> bool:
@@ -216,23 +217,15 @@ def read_epub(path: Path) -> tuple[str, list[str], str]:
     with zipfile.ZipFile(path) as book:
         if sum(entry.file_size for entry in book.infolist()) > 2_000_000_000:
             raise Refused("the file is far too large when unpacked")
+        names = set(book.namelist())
+        if len(names) != len(book.infolist()) or any(name.startswith("/") or ".." in name.split("/") or "\\" in name for name in names):
+            raise Refused("the archive has ambiguous paths")
+        if "META-INF/encryption.xml" in names and re.search(rb"adept|kindle|fairplay|lcp", _small(book, "META-INF/encryption.xml"), re.I) or "META-INF/rights.xml" in names or "META-INF/sinf.xml" in names:
+            raise Refused("the file is locked with DRM")
+        place, data = epub_package(book)
+        package = _xml(data)
         if book.testzip():
             raise Refused("the file is damaged")
-        names = set(book.namelist())
-
-        def small(name: str) -> bytes:          # these are read as a whole
-            if book.getinfo(name).file_size > 5_000_000:
-                raise Refused("the file is damaged")
-            return book.read(name)
-        if "META-INF/container.xml" not in names:
-            raise Refused("the file is damaged")
-        if "META-INF/encryption.xml" in names and re.search(rb"adept|kindle|fairplay|lcp", small("META-INF/encryption.xml"), re.I) or "META-INF/rights.xml" in names or "META-INF/sinf.xml" in names:
-            raise Refused("the file is locked with DRM")
-        root = _xml(small("META-INF/container.xml")).find(".//{*}rootfile")
-        if root is None or root.get("full-path") not in names:
-            raise Refused("the file is damaged")
-        place = root.get("full-path", "")
-        package = _xml(small(place))
         title, *_ = [_said(entry) for entry in package.iterfind(DC + "title")] or [""]
         authors = [_said(entry) for entry in package.iterfind(DC + "creator")]
         items = {item.get("id"): item.get("href", "") for item in package.iterfind(".//{*}manifest/{*}item")}
@@ -258,10 +251,28 @@ def _said(entry: ET.Element) -> str:
     return "".join(entry.itertext()).strip()
 
 
-def _xml(data: bytes) -> ET.Element:
-    if b"<!ENTITY" in data[:5000]:
+class _Metadata(ET.TreeBuilder):
+    def doctype(self, name: str, pubid: str | None, system: str | None) -> None:
         raise Refused("the file is damaged")
-    return ET.fromstring(data)
+
+
+def _xml(data: bytes) -> ET.Element:
+    return ET.fromstring(data, parser=ET.XMLParser(target=_Metadata()))
+
+
+def _small(book: zipfile.ZipFile, name: str) -> bytes:
+    try:
+        if book.getinfo(name).file_size > 5_000_000:
+            raise Refused("the file is damaged")
+        return book.read(name)
+    except KeyError:
+        raise Refused("the file is damaged") from None
+
+
+def epub_package(book: zipfile.ZipFile) -> tuple[str, bytes]:
+    root = _xml(_small(book, "META-INF/container.xml")).find(".//{*}rootfile")
+    name = root.get("full-path", "") if root is not None else ""
+    return name, _small(book, name)
 
 
 def _inside(package: str, href: str) -> str:
@@ -277,24 +288,31 @@ def _inside(package: str, href: str) -> str:
 
 
 def read_mobi(path: Path) -> tuple[str, list[str], str]:
-    data = path.read_bytes()
-    if data[60:68] not in (b"BOOKMOBI", b"TEXtREAd"):
-        raise Refused("the file is damaged")
-    count = struct.unpack_from(">H", data, 76)[0]
-    starts = [struct.unpack_from(">I", data, 78 + 8 * number)[0] for number in range(count)]
-    if not starts or starts[-1] > len(data):
-        raise Refused("the file is cut off")
-    head = starts[0]
-    if struct.unpack_from(">H", data, head + 12)[0] == 2:
+    with path.open("rb") as file:
+        header = file.read(78)
+        if header[60:68] not in (b"BOOKMOBI", b"TEXtREAd"):
+            raise Refused("the file is damaged")
+        count = struct.unpack_from(">H", header, 76)[0]
+        records = file.read(8 * count)
+        size = path.stat().st_size
+        starts = [offset for offset, _ in struct.iter_unpack(">II", records)]
+        if not starts or len(starts) != count or starts[-1] > size:
+            raise Refused("the file is cut off")
+        length = (starts[1] if count > 1 else size) - starts[0]
+        if not 0 < length <= 5_000_000:
+            raise Refused("the file is damaged")
+        file.seek(starts[0])
+        data = file.read(length)
+    if struct.unpack_from(">H", data, 12)[0] == 2:
         raise Refused("the file is locked with DRM")
     title, authors = "", []
-    if data[60:68] == b"BOOKMOBI" and data[head + 16:head + 20] == b"MOBI":
-        length, flags = struct.unpack_from(">I", data, head + 20)[0], struct.unpack_from(">I", data, head + 128)[0]
-        at, size = struct.unpack_from(">II", data, head + 84)
-        title = data[head + at:head + at + size].decode("utf-8", "replace")
-        if flags & 0x40 and data[head + 16 + length:head + 20 + length] == b"EXTH":
-            place = head + 16 + length + 12
-            for _ in range(struct.unpack_from(">I", data, head + 24 + length)[0]):
+    if header[60:68] == b"BOOKMOBI" and data[16:20] == b"MOBI":
+        length, flags = struct.unpack_from(">I", data, 20)[0], struct.unpack_from(">I", data, 128)[0]
+        at, size = struct.unpack_from(">II", data, 84)
+        title = data[at:at + size].decode("utf-8", "replace")
+        if flags & 0x40 and data[16 + length:20 + length] == b"EXTH":
+            place = 16 + length + 12
+            for _ in range(struct.unpack_from(">I", data, 24 + length)[0]):
                 kind, size = struct.unpack_from(">II", data, place)
                 value = data[place + 8:place + size].decode("utf-8", "replace")
                 title = value if kind == 503 else title

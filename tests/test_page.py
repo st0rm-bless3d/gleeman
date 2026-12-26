@@ -154,6 +154,10 @@ async def test_from_the_first_visit_to_the_shelf(program, world, books, visit, s
         await turn(program)
         await ada.open("#/requests?state=done")
         await ada.sees(re.compile("In the library since"))
+        await ada.press(re.compile("The War of the Worlds"), "link")
+        await ada.page.locator("summary").press("Enter")
+        await ada.sees("Take")
+        await ada.look()
         await ada.open("#/?q=war+of+the+worlds&book=a:B000000001")
         await ada.sees("In the library")
         assert await ada.page.get_by_role("link", name="Open").get_attribute("href") == "https://listen.example/item/item-1"
@@ -191,7 +195,12 @@ async def test_all_other_pages(program, world, books, visit, size):
         await ada.press("Ask for the comic")
         await ada.press("Close")
 
+        program.settings.save({"notify.admins": "https://ntfy.sh/updates"})
         await ada.open("#/settings")
+        messages = ada.page.locator("form", has_text="Messages for administrators")
+        await messages.get_by_role("button", name="Remove").click()
+        await ada.look()
+        assert not program.settings["notify.admins"]
         await ada.write("Lowest bit rate", "5000")
         await ada.page.locator("form", has_text="Lowest bit rate").get_by_role("button", name="Save").click()
         await ada.sees("Choose a number from 0 to 320.")

@@ -16,21 +16,23 @@ from typing import Any
 import httpx
 
 from gleeman import checks, importer, notify
-from gleeman.catalog import Book, Catalog, key_of
+from gleeman.catalog import Book, Catalog, key_of, load_cover, same_work
 from gleeman.config import Settings, Wrong
 from gleeman.downloaders import NAMES, State, client, fetch
 from gleeman.indexers import Gone, Prowlarr, Trouble, trouble
 from gleeman.libraries import FRESH, Audiobookshelf, CalibreWeb, Owned, Shelves
-from gleeman.releases import Preferences, Verdict, Wanted
+from gleeman.releases import Preferences, Verdict, Wanted, different_volume
 from gleeman.store import Store
-from gleeman.words import counted, same_book, sentence, title_key, words
+from gleeman.words import counted, sentence, title_key, words
 
 log = logging.getLogger("gleeman.desk")
 KINDS = ("ebook", "audiobook")
 OPEN = ("asked", "wanted", "missing", "downloading", "importing")
 HOUR, DAY = 3600, 86400
 AGAIN = [HOUR, 6 * HOUR] + [DAY] * 7        # after each search without a result; later once a week
-WORD = {"ebook": "ebook", "audiobook": "audiobook"}
+# Indexers can report slightly different byte counts for the same recording.
+REFUSED = ("x.request = r.request AND x.name = r.name AND (x.size = r.size OR "
+           "(round(x.size / 1e6) = round(r.size / 1e6) AND (SELECT kind FROM requests WHERE id = r.request) = 'audiobook'))")
 
 
 class Enough(Wrong):
@@ -85,7 +87,7 @@ class Desk:
         marks = ", ".join("?" * len(OPEN))
         for row in self.store.all(f"SELECT * FROM requests WHERE kind = ? AND state IN ({marks})", kind, *OPEN):
             other = json.loads(row["book"])
-            if row["key"] == key_of(book) or same_book(book["title"], book["authors"], other["title"], other["authors"], (book.get("series") or "", other.get("series") or "")):
+            if row["key"] == key_of(book) or same_work(book, other):
                 return row
         return None
 
@@ -115,7 +117,7 @@ class Desk:
         if self._banned(kind) and not set(words(" ".join(book["authors"]))) - {"unknown"}:
             raise Wrong("The catalogue does not name the author, so this book cannot be compared with the list of books that are never fetched.")
         if not again and self.shelves.find(kind, book):
-            raise Wrong(f"The household has this {WORD[kind]} already.")
+            raise Wrong(f"The household has this {kind} already.")
         now = time.time()
         free = user["role"] == "admin" or user["trusted"]
         if row := self.open_request(kind, book):
@@ -137,9 +139,9 @@ class Desk:
             number = self.store.add("requests", kind=kind, book=json.dumps(book, ensure_ascii=False), key=key_of(book), title=book["title"], author=(book["authors"] or [""])[0],
                                     state="wanted" if free else "asked", created=now, changed=now)
             self.store.add("readers", request=number, user=user["id"], created=now)
-            self.note(number, f"Asked for the {WORD[kind]}.")
+            self.note(number, f"Asked for the {kind}.")
         if not free:
-            self.tell_admins(f"{user['name']} asks for a book", f"{book['title']} by {(book['authors'] or ['unknown'])[0]} ({WORD[kind]})")
+            self.tell_admins(f"{user['name']} asks for a book", f"{book['title']} by {(book['authors'] or ['unknown'])[0]} ({kind})")
         return self.show(number)
 
     def room(self, user: dict[str, Any]) -> None:
@@ -192,6 +194,10 @@ class Desk:
         self.change(number, "cancelled", "Cancelled.", finished=time.time())
         await self._drop(number, "cancelled")
 
+    def _can_reopen(self, row: dict[str, Any]) -> None:
+        if row["state"] not in OPEN and self.open_request(row["kind"], json.loads(row["book"])):
+            raise Wrong("There is a newer request for this book.")
+
     async def retry(self, number: int) -> None:
         """Search at once, also for releases that were refused before."""
         row = self.show(number)
@@ -199,13 +205,12 @@ class Desk:
             raise Wrong("The program is searching already.")
         if row["state"] not in ("missing", "wanted", "cancelled", "declined", "done"):
             raise Wrong("This book is on its way.")
-        if row["state"] not in OPEN and self.open_request(row["kind"], json.loads(row["book"])):
-            raise Wrong("There is a newer request for this book.")
+        self._can_reopen(row)
         self.later = {key: until for key, until in self.later.items() if key[0] != number}
         with self.store:
             self.store.run("DELETE FROM refused WHERE request = ?", number)
             self.store.run("DELETE FROM releases WHERE request = ?", number)
-            self.change(number, "wanted", "Searching again.", tries=1 if self._comes(row) else 0, finished=0)       # also before the book is out
+            self.change(number, "wanted", "Searching again.", tries=1 if self._comes(row) else 0, finished=0, place="", link="", progress=0)       # also before the book is out
         self.wake.set()
 
     async def take(self, number: int, release: int) -> None:
@@ -214,23 +219,33 @@ class Desk:
         found = self.store.one("SELECT * FROM releases WHERE id = ? AND request = ?", release, number)
         if found is None:
             raise Wrong("This release is not known any more. Search again.")
-        if number in self.busy or row["state"] in ("importing", "done"):
+        if different_volume(found["name"], wanted_of(row["kind"], json.loads(row["book"]), self.settings["books.language"])):
+            raise Wrong("This release is a different volume.")
+        if number in self.busy or row["state"] == "importing":
             raise Wrong("This book is being filed already.")
+        self._can_reopen(row)
         self.busy.add(number)
         try:
             self.change(number, "wanted", f"{found['name']} was chosen by hand.")
+            self.store.run(f"DELETE FROM refused AS x WHERE request = ? AND EXISTS (SELECT 1 FROM releases r WHERE r.id = ? AND {REFUSED})", number, release)
             await self._drop(number, "replaced by hand")
-            self.store.run("DELETE FROM refused WHERE request = ? AND name = ? AND size = ?", number, found["name"], found["size"])
             if not await self._grab(row, found):
+                if row["state"] not in OPEN:
+                    self.store.change("requests", number, state=row["state"], note=row["note"], next=row["next"])
                 raise Wrong(self.store.value("SELECT text FROM events WHERE request = ? ORDER BY id DESC LIMIT 1", number))
         finally:
             self.busy.discard(number)
 
     # Searching
 
+    def releases(self, number: int) -> list[dict[str, Any]]:
+        return self.store.all("SELECT * FROM (SELECT r.id, r.name, r.size, r.protocol, r.indexer, r.seeders, r.score, r.format, r.kbps, r.collection, r.found, "
+                              f"coalesce((SELECT x.reason FROM refused x WHERE {REFUSED} ORDER BY x.at DESC LIMIT 1), r.reason) AS reason "
+                              "FROM releases r WHERE r.request = ?) ORDER BY reason != '', score DESC LIMIT 100", number)
+
     def _choices(self, number: int) -> list[dict[str, Any]]:
         rows = self.store.all("SELECT r.* FROM releases r WHERE r.request = ? AND r.reason = '' AND r.link != '' AND NOT EXISTS "
-                              "(SELECT 1 FROM refused x WHERE x.request = r.request AND x.name = r.name AND x.size = r.size) ORDER BY r.score DESC", number)
+                              f"(SELECT 1 FROM refused x WHERE {REFUSED}) ORDER BY r.score DESC", number)
         return [row for row in rows if self.later.get((number, row["name"], row["size"]), 0) < time.time()][:8]
 
     @staticmethod
@@ -297,7 +312,7 @@ class Desk:
     async def _grab(self, row: dict[str, Any], release: dict[str, Any]) -> bool:
         number, protocol = row["id"], release["protocol"]
         try:
-            parcel = await fetch(self.http, release["link"], protocol, release["name"])
+            parcel = await fetch(self.http, release["link"], protocol, release["name"], self.settings["prowlarr.url"])
         except Trouble as error:
             if isinstance(error, Gone):
                 self.refuse(number, release["name"], release["size"], str(error))
@@ -320,7 +335,7 @@ class Desk:
         with self.store:
             self.store.add("grabs", request=number, name=release["name"], size=release["size"], protocol=protocol, indexer=release["indexer"], key=release["key"],
                            client=program.service, handle=handle, state="downloading", started=now, moved=now, ours=int(ours))
-            self.change(number, "downloading", f"Downloading {release['name']} from {release['indexer']}.", progress=0, tries=0)
+            self.change(number, "downloading", f"Downloading {release['name']} from {release['indexer']}.", progress=0, tries=0, finished=0, place="", link="")
         return True
 
     # Downloading
@@ -409,7 +424,7 @@ class Desk:
         number, kind, book = row["id"], row["kind"], json.loads(row["book"])
         path = Path(self.settings.local_path(state.path))
         library = Path(self.settings[f"{kind}s.folder"])
-        if not state.path or not await asyncio.to_thread(os.path.exists, path):         # also False where this program may not look
+        if not await asyncio.to_thread(lambda: self.settings.safe_download(path) and os.path.exists(path)):         # also False where this program may not look
             self.trouble["paths"] = f"{grab['client']} saved a book in {state.path or 'an unknown place'}, and this program cannot see that place. Check the download paths in the settings, and the rights of the folder."
             self.store.change("requests", number, note="Downloaded, but the files cannot be found.")
             return
@@ -472,12 +487,8 @@ class Desk:
         return place
 
     async def _cover(self, book: Book) -> bytes:
-        try:
-            answer = await self.http.get(book["cover"].replace("_SL500_", "_SL1000_"), timeout=20, follow_redirects=True) if book.get("cover") else None
-            good = answer is not None and answer.status_code == 200 and answer.headers.get("content-type", "").startswith("image/jpeg") and len(answer.content) > 2000
-            return answer.content if good and answer is not None else b""
-        except httpx.HTTPError:
-            return b""
+        data = await load_cover(self.http, book["cover"].replace("_SL500_", "_SL1000_"), jpeg=True) if book.get("cover") else b""
+        return data if len(data) > 2000 else b""
 
     async def _announce(self, kind: str, place: Path) -> None:
         if kind == "audiobook" and self.settings["audiobookshelf.url"]:
@@ -508,7 +519,7 @@ class Desk:
             if owned or not listed or now - row["changed"] > DAY:
                 note = "In the library." if owned or not listed else "Filed, but the library does not show it yet."
                 self.change(row["id"], "done", note, finished=now, link=owned.link if owned else "")
-                self.tell_readers(row, f"Your {WORD[kind]} is here", f"{row['title']} by {row['author']}", owned.link if owned else "")
+                self.tell_readers(row, f"Your {kind} is here", f"{row['title']} by {row['author']}", owned.link if owned else "")
 
     async def shelve(self) -> None:
         """Put new ebooks on the Calibre-Web shelves of those who asked for them."""

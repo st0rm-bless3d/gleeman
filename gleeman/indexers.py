@@ -11,7 +11,7 @@ from typing import Any
 import httpx
 
 from gleeman.config import Settings
-from gleeman.releases import PREFERRED, Preferences, Release, Verdict, Wanted, rank
+from gleeman.releases import PREFERRED, Preferences, Release, Verdict, Wanted, rank, volume
 from gleeman.words import counted, full_title, last_name, main_title, spoken, subtitle, words
 
 log = logging.getLogger("gleeman.indexers")
@@ -54,7 +54,7 @@ def questions(wanted: Wanted) -> list[tuple[str, int | None]]:
     title = full_title(wanted.title)
     short, more = spoken(main_title(title)), spoken(subtitle(title))
     if more and (len(short) < 5 or words(short) == words(main_title(wanted.series))):
-        short = more            # "Zodiac Academy: The Awakening" is found under its own name
+        short = f"{short} {number}" if (number := volume(more)) else more            # "Zodiac Academy: The Awakening" is found under its own name
     family = last_name(wanted.authors[0]) if wanted.authors else ""
     author = next((word for word in reversed(spoken(wanted.authors[0]).split()) if words(word) == [family]), family) if family else ""
     full = f"{short} {author}".strip()
@@ -104,13 +104,26 @@ class Prowlarr:
     async def _ask(self, source: Source, query: str, category: int | None) -> list[Release]:
         choice = {"categories": category} if category else {}
         rows = await self._get("search", timeout=EACH, query=query, type="search", limit=100, indexerIds=source.id, **choice)
-        # A name is cut at 500 characters: reading a title costs far more than its length, and a source can send one of any size.
-        return [Release(name=row["title"][:500], size=int(row.get("size") or 0), protocol=row.get("protocol") or source.protocol, indexer=source.name,
-                        # AudioBook Bay always reports one source, whatever the truth is.
-                        seeders=row.get("seeders") if source.protocol == "torrent" and "audiobook bay" not in source.name.lower() else None,
-                        grabs=row.get("grabs"), categories=tuple(entry.get("id", 0) for entry in row.get("categories") or []),
-                        link=row.get("magnetUrl") or row.get("downloadUrl") or "", key=row.get("infoHash") or row.get("guid") or "")
-                for row in rows if row.get("title") and (row.get("magnetUrl") or row.get("downloadUrl"))]
+        releases = []
+        # AudioBook Bay always reports one source, whatever the truth is.
+        count_seeders = source.protocol == "torrent" and "audiobook bay" not in source.name.lower()
+        for row in rows[:100]:
+            if not isinstance(row, dict) or row.get("protocol", source.protocol) != source.protocol:
+                continue
+            name, link = row.get("title"), row.get("magnetUrl") or row.get("downloadUrl")
+            if not isinstance(name, str) or not name or not isinstance(link, str) or not link:
+                continue
+            try:
+                size = int(row.get("size") or 0)
+                categories = tuple(int(entry["id"]) for entry in row.get("categories") or [])
+            except (KeyError, ValueError, TypeError, OverflowError):
+                continue
+            seeders, grabs = row.get("seeders") if count_seeders else None, row.get("grabs")
+            if any(value is not None and (not isinstance(value, int) or not 0 <= value < 2**63) for value in (size, seeders, grabs)):
+                continue
+            releases.append(Release(name=name[:500], size=size, protocol=source.protocol, indexer=source.name, seeders=seeders, grabs=grabs,
+                                    categories=categories, link=link, key=str(row.get("infoHash") or row.get("guid") or "")))
+        return releases
 
     async def search(self, wanted: Wanted, preferences: Preferences) -> tuple[list[Verdict], list[str]]:
         """All releases of all sources with a verdict, the best first, and the sources that did not answer."""

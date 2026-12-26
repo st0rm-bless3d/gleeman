@@ -9,6 +9,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+SESSION_LIFETIME = 60 * 86400
+
 SCHEMA = """
 CREATE TABLE users(
   id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE, password TEXT NOT NULL DEFAULT '', role TEXT NOT NULL DEFAULT 'member',
@@ -107,5 +109,5 @@ class Store:
     def tidy(self) -> None:
         now = time.time()
         self.run("DELETE FROM cache WHERE until < ?", now)
-        self.run("DELETE FROM sessions WHERE seen < ?", now - 60 * 86400)
+        self.run("DELETE FROM sessions WHERE seen < ?", now - SESSION_LIFETIME)
         self.run("DELETE FROM releases WHERE found < ? AND request IN (SELECT id FROM requests WHERE state IN ('done', 'declined', 'cancelled'))", now - 7 * 86400)

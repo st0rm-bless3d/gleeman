@@ -87,7 +87,7 @@ Environment only: `GLEEMAN_DATA` (`/data`), `GLEEMAN_PORT` (`8270`), `GLEEMAN_LO
 
 **Single sign-on** (Authelia, Authentik). Also set `access.header`, for example `Remote-User`. It only counts from `access.proxies`. Accounts are created on first visit.
 
-**Messages.** `https://ntfy.sh/topic`, a Discord webhook, `https://gotify.example.com/message?token=…`, `tgram://bot-token/chat-id`, or `json+https://…` (administrators only).
+**Messages.** `https://ntfy.sh/topic`, a Discord webhook, `https://gotify.example.com/message?token=…`, `tgram://bot-token/chat-id`, or `json+https://…` (administrators only). Use **Remove** to clear a saved address.
 
 **API.** Create a key on the page and send it as `X-Api-Key`. Calls are listed at `/api/openapi.json`, health at `/health`.
 

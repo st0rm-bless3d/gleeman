@@ -108,3 +108,14 @@ def test_a_description_made_of_brackets_is_read_at_once():
     start = time.monotonic()
     _plain("<" * 100_000)
     assert time.monotonic() - start < 5
+
+
+@pytest.mark.parametrize("suffixes", [(", Book 1", " (Volume 30)"), ("", "")])
+async def test_numbered_siblings_stay_separate(program, world, ada, suffixes):
+    world.recordings = [recording(f"B{number:09d}", "Copper Skies" + suffix, "Ada Grey", series=[] if suffix else [{"title": "Copper Skies", "sequence": str(number)}])
+                        for number, suffix in zip((1, 30), suffixes, strict=True)]
+    found = await program.catalog.search("Copper Skies")
+    assert len(found) == 2
+    for book in found:
+        await program.desk.ask(ada, book, ["ebook"])
+    assert program.store.value("SELECT count(*) FROM requests") == 2

@@ -20,6 +20,7 @@ from gleeman.words import last_name, main_title, same_book, title_key, words
 log = logging.getLogger("gleeman.catalog")
 Book = dict[str, Any]
 
+COVER_HOSTS = re.compile(r"(?:m\.media-amazon\.com|images-na\.ssl-images-amazon\.com|covers\.openlibrary\.org|(?:[\w-]+\.)*archive\.org|comicvine\.gamespot\.com)")
 AUDIBLE = {"us": "com", "uk": "co.uk", "ca": "ca", "au": "com.au", "in": "in", "de": "de", "fr": "fr", "es": "es", "it": "it", "jp": "co.jp"}
 LANGUAGES = {"english": "en", "german": "de", "french": "fr", "spanish": "es", "italian": "it", "dutch": "nl", "portuguese": "pt", "swedish": "sv", "danish": "da",
              "norwegian": "no", "polish": "pl", "japanese": "ja"}
@@ -32,6 +33,32 @@ BESIDE = re.compile(r"\b(?:summary|summaries|study guide|workbook|analysis of|re
 SET = re.compile(r"\b(?:box(?:ed)? ?set|books? collection|collection set|\d+[- ]books?|books? \d+\s*[-–&]\s*\d+|omnibus|bundle|complete (?:series|collection))\b|\s/\s|\w/\w.*/", re.I)
 
 
+async def load_cover(http: httpx.AsyncClient, address: str, *, jpeg: bool = False) -> bytes:
+    """Use the same hosts and size limit for the page and the library."""
+    try:
+        async with asyncio.timeout(30):
+            url = httpx.URL(address)
+            for _ in range(5):
+                if url.scheme != "https" or url.port is not None or url.userinfo or not COVER_HOSTS.fullmatch(url.host):
+                    return b""
+                async with http.stream("GET", url, timeout=20, follow_redirects=False) as answer:
+                    if answer.has_redirect_location:
+                        url = url.join(answer.headers["location"])
+                        continue
+                    kind = answer.headers.get("content-type", "").partition(";")[0].lower()
+                    if answer.status_code != 200 or not kind.startswith("image/") or jpeg and kind != "image/jpeg":
+                        return b""
+                    data = bytearray()
+                    async for piece in answer.aiter_bytes():
+                        if len(data) + len(piece) > 5_000_000:
+                            return b""
+                        data.extend(piece)
+                    return bytes(data)
+    except (httpx.HTTPError, httpx.InvalidURL, TimeoutError, ValueError):
+        pass
+    return b""
+
+
 def _plain(text: str | None) -> str:
     text = re.sub(r"</p>|<br\s*/?>|</li>", "\n", text or "", flags=re.I)
     return re.sub(r"\n\s*\n+", "\n\n", html.unescape(re.sub(r"<[^<>]+>", "", text))).strip()
@@ -39,11 +66,14 @@ def _plain(text: str | None) -> str:
 
 def _title(title: str, series: str = "") -> str:
     """Without edition and series in brackets: "Dune (Unabridged)", "Iron Flame (The Empyrean, 2)"."""
+    # Keep a volume that would otherwise disappear with the catalog's edition notes.
+    title = re.sub(r"[, ]+[(\[]?(?:book|vol(?:ume)?\.?) +0*(\d+)[)\]]?$", r" \1", title, flags=re.I)
+
     def drop(match: re.Match[str]) -> str:
         inside = match.group(1)
         known = series and " ".join(words(series)) in " ".join(words(inside))
         return "" if known or re.search(r"\b(?:unabridged|edition|a novel|book \d+|adaptation|tie-in|vol(?:ume)? \d+)\b", inside, re.I) else match.group(0)
-    return re.sub(r",? Book \d+$", "", re.sub(r"\s*[(\[]([^()\[\]]*)[)\]]", drop, title).strip(), flags=re.I) or title.strip()
+    return re.sub(r"\s*[(\[]([^()\[\]]*)[)\]]", drop, title).strip() or title.strip()
 
 
 def _place(number: str | None) -> float:
@@ -97,8 +127,14 @@ def _wanted_recording(item: dict[str, Any], language: str) -> bool:
             and not BESIDE.search(f"{item.get('title')} {item.get('subtitle') or ''}") and not SET.search(item.get("title") or ""))
 
 
+def same_work(book: Book, other: Book) -> bool:
+    if book.get("number") and other.get("number") and _place(book["number"]) != _place(other["number"]):
+        return False
+    return same_book(book["title"], book["authors"], other["title"], other["authors"], (book.get("series", ""), other.get("series", ""), *other.get("also", [])))
+
+
 def _same(book: Book, other: Book) -> bool:
-    if not same_book(book["title"], book["authors"], other["title"], other["authors"], (book["series"], other["series"], *other["also"])):
+    if not same_work(book, other):
         return False
     if title_key(book["title"]) == title_key(other["title"]):
         return not (book["series"] and book["series"] == other["series"] and book["number"] and other["number"] and book["number"] != other["number"])
@@ -247,7 +283,7 @@ class Catalog:
         """The first search shows only the best-known recordings of an author, so ask for the others by name."""
         async def ask(book: Book) -> list[Book]:
             found = await self._recordings(title=main_title(book["title"]), author=book["authors"][0], num_results=10)
-            return [other for other in found if same_book(book["title"], book["authors"], other["title"], other["authors"], (book["series"], other["series"]))]
+            return [other for other in found if same_work(book, other)]
         without = [book for book in books if not book["audiobook"] and book["authors"] and (book.get("readers", 0) > 10 or len(books) < 4)]
         answers = await asyncio.gather(*(ask(book) for book in without), return_exceptions=True)
         return [book for answer in answers if not isinstance(answer, BaseException) for book in answer]
@@ -372,4 +408,5 @@ class Catalog:
 
 def key_of(book: Book) -> str:
     """Requests with the same key mean the same book."""
-    return f"{title_key(book['title'])}|{last_name(book['authors'][0]) if book['authors'] else ''}"
+    number = f"|{_place(book['number']):g}" if book.get("number") else ""
+    return f"{title_key(book['title'])}|{last_name(book['authors'][0]) if book['authors'] else ''}{number}"

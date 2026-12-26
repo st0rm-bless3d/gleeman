@@ -90,3 +90,12 @@ async def test_each_kind_of_message(world, address, body):
 def test_addresses_that_cannot_work(address):
     with pytest.raises(Wrong):
         check(address)
+
+
+def test_a_members_topic_stays_in_the_configured_folder():
+    known = "https://notify.example/books/admin"
+    with pytest.raises(Wrong):
+        check("https://notify.example/books/..", False, known)
+    with pytest.raises(Wrong):
+        check("https://notify.example/books/%2Fother", False, known)
+    assert check("https://notify.example/books/reader", False, known)

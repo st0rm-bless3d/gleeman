@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections.abc import Iterable
+from functools import lru_cache
 
 ARTICLES = frozenset("a an the der die das ein eine le la les un une el los las il lo".split())
 UNITS = {word: number for number, word in enumerate(
@@ -70,6 +71,7 @@ def spoken(text: str) -> str:
     return " ".join(re.findall(r"[^\W_]+(?:'[^\W_]+)*", re.sub(r"[’‘`´]", "'", plain(text))))
 
 
+@lru_cache(8192)        # joining a long list compares every title with every other
 def main_title(title: str) -> str:
     """The title without subtitle, series and edition: "Dune: A Novel (Dune Chronicles, 1)" is "Dune"."""
     first = SPLIT.split(title.strip(), maxsplit=1)[0].strip()
@@ -84,12 +86,14 @@ def without_article(text: list[str]) -> list[str]:
     return text[1:] if len(text) > 1 and text[0] in ARTICLES else text
 
 
+@lru_cache(8192)
 def full_title(title: str) -> str:
     """The title without edition notes, and without what stands in brackets unless that names the book: "Ascendancy (Book II: Greater Good)"."""
     title = re.sub(r"\s*[(\[{](?:(?:book|part|volume|vol\.?)\s+\w+\s*[:,–-]\s*([^()\[\]{}]+)|[^()\[\]{}]*)[)\]}]", lambda match: f": {match.group(1)}" if match.group(1) else " ", title, flags=re.I).strip() or title
     return re.sub(r"[\s:,–—-]+$", "", re.sub(r"\s{2,}", " ", EDITION.sub(" ", title))).strip() or title.strip()
 
 
+@lru_cache(8192)
 def title_key(title: str) -> str:
     """Two editions of a book have the same key: "The Searcher: A Novel" and "Searcher"."""
     return " ".join(without_article(words(full_title(title))))

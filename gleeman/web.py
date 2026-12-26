@@ -398,7 +398,7 @@ def create(program: Program, work: bool = True) -> FastAPI:
         for book in dress(news.books(store, user["id"]), user):
             if "audiobook" in book["has"] or book["has"] and book["because"]["what"] != "narrator":
                 continue
-            item = {field: book[field] for field in ("id", "title", "authors", "narrators", "released", "has", "asked", "because")}
+            item = {field: book[field] for field in ("id", "title", "authors", "narrators", "audiobook", "released", "has", "asked", "because")}
             result.append(item | {"cover": "/api/cover/" + book["id"] if book["cover"] else "", "sample": book["sample"]})
             if len(result) == count:
                 break

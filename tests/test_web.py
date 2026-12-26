@@ -526,7 +526,7 @@ async def test_news_for_a_reader_requires_the_administrators_key(program, page, 
     answer = await page.get("/api/news?reader=bob&limit=1", headers=headers)
     assert not world.calls
     assert answer.json() == (await member.get("/api/news")).json() == [
-        {"id": "a:B000000123", "title": "Small Waves", "authors": ["Ann Lee"], "narrators": ["A. Reader"], "released": date.today().isoformat(),
+        {"id": "a:B000000123", "title": "Small Waves", "authors": ["Ann Lee"], "narrators": ["A. Reader"], "audiobook": True, "released": date.today().isoformat(),
          "cover": "/api/cover/a:B000000123", "sample": True, "has": {}, "asked": {}, "because": {"what": "narrator", "name": "A. Reader"}}]
     assert (await page.get("/api/cover/a:B000000123", headers=headers)).status_code == 200
     monkeypatch.setattr(world, "_samples_audible_com", lambda *_: httpx.Response(200, content=b"abc", headers={"Content-Type": "audio/mpeg"}), raising=False)

@@ -167,9 +167,11 @@ function shelves(query) {
     () => names.remove(),
   );
   const news = h("div", { class: "releases-shelf" });
+  const today = new Date().toLocaleDateString("sv-SE");
+  const soon = (date) => new Date(`${date}T12:00`).toLocaleDateString(undefined, { month: "short", day: "numeric" });
   api("news").then((books) => {
     if (!books.length) return;
-    news.append(h("h2", { class: "month" }, "New for you"), h("div", { class: "covers" }, books.map((book) => card(book))));
+    news.append(h("h2", { class: "month" }, "New for you"), h("div", { class: "covers" }, books.map((book) => card(book, book.released > today ? soon(book.released) : ""))));
   }, () => {});
   const nothing = { popular: "Nothing is on this shelf.", new: "No well-known book has come out here lately.", soon: "No announced book is known here." };
   return h("section", { class: "page" }, h("h1", { class: "unseen" }, "Books"),

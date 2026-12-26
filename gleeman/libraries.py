@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import html
-import logging
 import re
 import sqlite3
 import time
@@ -22,7 +21,6 @@ from gleeman.indexers import Trouble, trouble
 from gleeman.releases import ORDINALS, SEGMENT, SMALL, Wanted, _Reader, volume
 from gleeman.words import counted, full_title, main_title, same_author, same_book, title_key, words
 
-log = logging.getLogger("gleeman.libraries")
 Book = dict[str, Any]
 FRESH = 600                 # seconds until the lists are read again
 EDITION = re.compile(rf"[\s,:–—-]+(?:{'|'.join(ORDINALS)}|\d+(?:st|nd|rd|th))(?: anniversary)? edition$", re.I)

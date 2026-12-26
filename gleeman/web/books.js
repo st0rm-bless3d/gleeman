@@ -184,8 +184,8 @@ function strip(title, address, promise, current, numbers) {
   return box;
 }
 
-const ask = async (book, kinds, again = false) => {
-  const made = await api("requests", { book: book.id, kinds, again });
+const ask = async (book, kinds) => {
+  const made = await api("requests", { book: book.id, kinds });
   const waits = made.some((request) => request.state === "asked");
   toast(waits ? "Asked. Somebody has to approve it." : book.released > new Date().toISOString().slice(0, 10) ? "Asked. The search begins when the book is out." : "Asked. The search has begun.");
   refresh();

@@ -10,7 +10,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 from collections import Counter
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 import mutagen
@@ -48,7 +48,6 @@ class Contents:
     files: list[Path]
     format: str = ""
     minutes: float = 0
-    notes: list[str] = field(default_factory=list)
 
 
 def _files(place: Path) -> list[Path]:
@@ -87,8 +86,8 @@ def _length(path: Path) -> float:
         return 0.0
 
 
-def _near(minutes: float, lengths: Iterable[int], low: float = 0.9, high: float = 1.12) -> bool:
-    return any(low <= minutes / length <= high for length in lengths if length)
+def _near(minutes: float, lengths: Iterable[int]) -> bool:
+    return any(0.9 <= minutes / length <= 1.12 for length in lengths if length)
 
 
 def _span(seconds: float) -> str:
@@ -163,8 +162,8 @@ def ebook(place: Path, wanted: Wanted, pdf: bool = False) -> Contents:
     reasons = []
     for path in sorted(texts, key=lambda path: (TEXT[path.suffix.lower()], path.stat().st_size), reverse=True):
         try:
-            notes = _read(path, wanted)
-            return Contents([path], path.suffix.lower().lstrip("."), notes=notes)
+            _read(path, wanted)
+            return Contents([path], path.suffix.lower().lstrip("."))
         except Refused as error:
             reasons.append(str(error))
         except Exception as error:      # a damaged file may fail in any way
@@ -173,7 +172,7 @@ def ebook(place: Path, wanted: Wanted, pdf: bool = False) -> Contents:
     raise Refused(reasons[0])
 
 
-def _read(path: Path, wanted: Wanted) -> list[str]:
+def _read(path: Path, wanted: Wanted) -> None:
     kind = path.suffix.lower()
     if path.stat().st_size < 3000:
         raise Refused("the file is almost empty")
@@ -181,13 +180,12 @@ def _read(path: Path, wanted: Wanted) -> list[str]:
         title, authors, text = read_epub(path)
     elif kind in (".mobi", ".azw", ".azw3"):
         title, authors, text = read_mobi(path)
-    elif kind == ".pdf":
-        with path.open("rb") as file:
-            if not file.read(1024).lstrip().startswith(b"%PDF-"):
-                raise Refused("the file is damaged")
-        return []
     else:
-        return []
+        if kind == ".pdf":
+            with path.open("rb") as file:
+                if not file.read(1024).lstrip().startswith(b"%PDF-"):
+                    raise Refused("the file is damaged")
+        return
     language = guess_language(text)
     if language and language != wanted.language and wanted.language in WORD_SETS:
         raise Refused("it is in another language")
@@ -195,7 +193,6 @@ def _read(path: Path, wanted: Wanted) -> list[str]:
         raise Refused("it is a different volume")
     if title and authors and wanted.authors and not _agrees(title, authors, text, wanted):
         raise Refused(f"it is \"{title[:60]}\" by {authors[0][:40]}")
-    return []
 
 
 def _agrees(title: str, authors: list[str], text: str, wanted: Wanted) -> bool:

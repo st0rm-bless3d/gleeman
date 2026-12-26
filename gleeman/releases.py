@@ -5,7 +5,7 @@ from __future__ import annotations
 import difflib
 import math
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 from gleeman.words import TENS, UNITS, full_title, last_name, main_title, subtitle, words
 
@@ -110,7 +110,6 @@ class Verdict:
     format: str = ""
     kbps: int = 0
     collection: bool = False
-    notes: list[str] = field(default_factory=list)
 
     @property
     def fits(self) -> bool:
@@ -351,12 +350,10 @@ def judge(release: Release, wanted: Wanted, preferences: Preferences = Preferenc
     if result.reason:
         return result
     if collection and match == "exact" and not several:
-        result.notes.append("maybe a collection")
         result.score -= 20
     if several:
         result.collection = True
     if result.collection:
-        result.notes.append("a collection")
         result.score -= 60
     if reader.stranger(segments):
         result.score -= 10
@@ -380,7 +377,6 @@ def _judge_sound(result: Verdict, wanted: Wanted, preferences: Preferences, tidy
             result.reason = f"too small for {wanted.minutes // 60} h {wanted.minutes % 60} min"
             return
         if real > 700 and result.format != "flac":
-            result.notes.append("much larger than the book")
             result.score -= 40
         result.kbps = result.kbps or round(real)
     if result.kbps:

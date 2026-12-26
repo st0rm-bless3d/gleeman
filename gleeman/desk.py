@@ -30,7 +30,6 @@ KINDS = ("ebook", "audiobook")
 OPEN = ("asked", "wanted", "missing", "downloading", "importing")
 HOUR, DAY = 3600, 86400
 AGAIN = [HOUR, 6 * HOUR] + [DAY] * 7        # after each search without a result; later once a week
-WORD = {"ebook": "ebook", "audiobook": "audiobook"}
 # Indexers can report slightly different byte counts for the same recording.
 REFUSED = ("x.request = r.request AND x.name = r.name AND (x.size = r.size OR "
            "(round(x.size / 1e6) = round(r.size / 1e6) AND (SELECT kind FROM requests WHERE id = r.request) = 'audiobook'))")
@@ -115,7 +114,7 @@ class Desk:
         if self._banned(kind) and not set(words(" ".join(book["authors"]))) - {"unknown"}:
             raise Wrong("The catalogue does not name the author, so this book cannot be compared with the list of books that are never fetched.")
         if not again and self.shelves.find(kind, book):
-            raise Wrong(f"The household has this {WORD[kind]} already.")
+            raise Wrong(f"The household has this {kind} already.")
         now = time.time()
         free = user["role"] == "admin" or user["trusted"]
         if row := self.open_request(kind, book):
@@ -128,9 +127,9 @@ class Desk:
             number = self.store.add("requests", kind=kind, book=json.dumps(book, ensure_ascii=False), key=key_of(book), title=book["title"], author=(book["authors"] or [""])[0],
                                     state="wanted" if free else "asked", created=now, changed=now)
             self.store.add("readers", request=number, user=user["id"], created=now)
-            self.note(number, f"Asked for the {WORD[kind]}.")
+            self.note(number, f"Asked for the {kind}.")
         if not free:
-            self.tell_admins(f"{user['name']} asks for a book", f"{book['title']} by {(book['authors'] or ['unknown'])[0]} ({WORD[kind]})")
+            self.tell_admins(f"{user['name']} asks for a book", f"{book['title']} by {(book['authors'] or ['unknown'])[0]} ({kind})")
         return self.show(number)
 
     def room(self, user: dict[str, Any]) -> None:
@@ -413,7 +412,7 @@ class Desk:
         number, kind, book = row["id"], row["kind"], json.loads(row["book"])
         path = Path(self.settings.local_path(state.path))
         library = Path(self.settings[f"{kind}s.folder"])
-        if not await asyncio.to_thread(self.settings.safe_download, path) or not await asyncio.to_thread(os.path.exists, path):         # also False where this program may not look
+        if not await asyncio.to_thread(lambda: self.settings.safe_download(path) and os.path.exists(path)):         # also False where this program may not look
             self.trouble["paths"] = f"{grab['client']} saved a book in {state.path or 'an unknown place'}, and this program cannot see that place. Check the download paths in the settings, and the rights of the folder."
             self.store.change("requests", number, note="Downloaded, but the files cannot be found.")
             return
@@ -508,7 +507,7 @@ class Desk:
             if owned or not listed or now - row["changed"] > DAY:
                 note = "In the library." if owned or not listed else "Filed, but the library does not show it yet."
                 self.change(row["id"], "done", note, finished=now, link=owned.link if owned else "")
-                self.tell_readers(row, f"Your {WORD[kind]} is here", f"{row['title']} by {row['author']}", owned.link if owned else "")
+                self.tell_readers(row, f"Your {kind} is here", f"{row['title']} by {row['author']}", owned.link if owned else "")
 
     async def shelve(self) -> None:
         """Put new ebooks on the Calibre-Web shelves of those who asked for them."""

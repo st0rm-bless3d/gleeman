@@ -649,3 +649,14 @@ async def test_a_release_must_come_through_the_configured_source(program, world,
     previous = len(world.calls)
     assert not await program.desk._grab(row, release)
     assert len(world.calls) == previous
+
+
+async def test_manual_selection_keeps_the_volume_check(program, world, ada):
+    book = EMMA | {"title": "Copper Skies - Thirtieth Annual Collection", "authors": ["Ada Grey"]}
+    world.offers = [Offer("Ada Grey - Copper Skies 01 epub", MB, text("Copper Skies", "Ada Grey"), category=7020)]
+    await program.desk.ask(ada, book, ["ebook"])
+    await program.desk.look(1)
+    (other,) = program.desk.releases(1)
+    with pytest.raises(Wrong, match="volume"):
+        await program.desk.take(1, other["id"])
+    assert not world.jobs

@@ -16,14 +16,14 @@ from typing import Any
 import httpx
 
 from gleeman import checks, importer, notify
-from gleeman.catalog import Book, Catalog, key_of, load_cover
+from gleeman.catalog import Book, Catalog, key_of, load_cover, same_work
 from gleeman.config import Settings, Wrong
 from gleeman.downloaders import NAMES, State, client, fetch
 from gleeman.indexers import Gone, Prowlarr, Trouble, trouble
 from gleeman.libraries import FRESH, Audiobookshelf, CalibreWeb, Owned, Shelves
-from gleeman.releases import Preferences, Verdict, Wanted
+from gleeman.releases import Preferences, Verdict, Wanted, different_volume
 from gleeman.store import Store
-from gleeman.words import counted, same_book, sentence, title_key, words
+from gleeman.words import counted, sentence, title_key, words
 
 log = logging.getLogger("gleeman.desk")
 KINDS = ("ebook", "audiobook")
@@ -85,7 +85,7 @@ class Desk:
         marks = ", ".join("?" * len(OPEN))
         for row in self.store.all(f"SELECT * FROM requests WHERE kind = ? AND state IN ({marks})", kind, *OPEN):
             other = json.loads(row["book"])
-            if row["key"] == key_of(book) or same_book(book["title"], book["authors"], other["title"], other["authors"], (book.get("series") or "", other.get("series") or "")):
+            if row["key"] == key_of(book) or same_work(book, other):
                 return row
         return None
 
@@ -208,6 +208,8 @@ class Desk:
         found = self.store.one("SELECT * FROM releases WHERE id = ? AND request = ?", release, number)
         if found is None:
             raise Wrong("This release is not known any more. Search again.")
+        if different_volume(found["name"], wanted_of(row["kind"], json.loads(row["book"]), self.settings["books.language"])):
+            raise Wrong("This release is a different volume.")
         if number in self.busy or row["state"] == "importing":
             raise Wrong("This book is being filed already.")
         self._can_reopen(row)

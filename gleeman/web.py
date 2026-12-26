@@ -19,7 +19,7 @@ from pydantic import BaseModel, Field
 
 from gleeman import AGENT, NAME, VERSION, notify
 from gleeman.accounts import Accounts, User
-from gleeman.catalog import Book, Catalog, key_of, load_cover
+from gleeman.catalog import Book, Catalog, key_of, load_cover, same_work
 from gleeman.comics import Comics
 from gleeman.config import Settings, Wrong
 from gleeman.desk import KINDS, OPEN, Desk
@@ -27,7 +27,7 @@ from gleeman.downloaders import NAMES, client
 from gleeman.indexers import Prowlarr, Trouble, trouble
 from gleeman.libraries import Audiobookshelf, CalibreWeb, Shelves
 from gleeman.store import SESSION_LIFETIME, Store
-from gleeman.words import counted, same_book
+from gleeman.words import counted
 
 log = logging.getLogger("gleeman.web")
 PAGES = Path(__file__).with_name("web")
@@ -305,7 +305,7 @@ def create(program: Program, work: bool = True) -> FastAPI:
                 for kind in KINDS:
                     if owned := shelves.find(kind, original):
                         book["has"][kind] = owned.link
-                    row = next((row for row, other in asked if row["kind"] == kind and (row["key"] == key or same_book(book["title"], book["authors"], other["title"], other["authors"], (book["series"], other.get("series") or "")))), None)
+                    row = next((row for row, other in asked if row["kind"] == kind and (row["key"] == key or same_work(book, other))), None)
                     if row:
                         book["asked"][kind] = {name: row[name] for name in ("id", "state", "progress", "mine")}
             found.append(book)

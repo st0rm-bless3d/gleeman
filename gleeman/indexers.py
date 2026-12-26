@@ -11,7 +11,7 @@ from typing import Any
 import httpx
 
 from gleeman.config import Settings
-from gleeman.releases import PREFERRED, Preferences, Release, Verdict, Wanted, rank
+from gleeman.releases import PREFERRED, Preferences, Release, Verdict, Wanted, rank, volume
 from gleeman.words import counted, full_title, last_name, main_title, spoken, subtitle, words
 
 log = logging.getLogger("gleeman.indexers")
@@ -54,7 +54,7 @@ def questions(wanted: Wanted) -> list[tuple[str, int | None]]:
     title = full_title(wanted.title)
     short, more = spoken(main_title(title)), spoken(subtitle(title))
     if more and (len(short) < 5 or words(short) == words(main_title(wanted.series))):
-        short = more            # "Zodiac Academy: The Awakening" is found under its own name
+        short = f"{short} {number}" if (number := volume(more)) else more            # "Zodiac Academy: The Awakening" is found under its own name
     family = last_name(wanted.authors[0]) if wanted.authors else ""
     author = next((word for word in reversed(spoken(wanted.authors[0]).split()) if words(word) == [family]), family) if family else ""
     full = f"{short} {author}".strip()

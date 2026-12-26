@@ -244,3 +244,9 @@ def test_mobi_only_reads_the_metadata_record(tmp_path, monkeypatch):
 
     monkeypatch.setattr(type(book), "read_bytes", whole_file)
     assert ebook(book, EMMA).format == "mobi"
+
+
+def test_another_volume_is_not_relabelled(tmp_path):
+    book = media.epub(tmp_path / "volume.epub", "Copper Skies, Book 1", "Ada Grey")
+    with pytest.raises(Refused, match="different volume"):
+        ebook(book, Wanted("ebook", "Copper Skies 30", ("Ada Grey",)))

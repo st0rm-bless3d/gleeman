@@ -17,6 +17,7 @@ Book requests for a household: ebooks, audiobooks and comics.
 
 ## Changes in 1.0.2
 
+- Numbered collections match ordinals and digits. Catalog results, manual selection and ebook checks keep volumes apart.
 - After refusing a recording, Gleeman skips other posts with the same name and size rounded to the nearest MB for that request.
 - Administrators can choose **Take** on a finished request. To start a new request for an owned book, send `again: true` to `POST /api/requests`.
 - Members can use a private notification server only in the folder the administrator selected.

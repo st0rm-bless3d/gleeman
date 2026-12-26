@@ -15,6 +15,7 @@ def nothing(_):
 
 
 @pytest.mark.parametrize("wanted, asked", [
+    (Wanted("ebook", "Bright Skies - Thirtieth Annual Collection", ("Ada Grey",), "Bright Skies"), [("bright skies 30 grey", None), ("bright skies 30", 7000)]),
     (WORLDS, [("the war of the worlds wells", None), ("the war of the worlds", 3030)]),
     (Wanted("ebook", "Gulliver's Travels", ("Jonathan Swift",)), [("gulliver's travels swift", None), ("gullivers travels swift", None), ("gulliver's travels", 7000)]),
     (Wanted("ebook", "Around the World in Eighty Days", ("Jules Verne",)),

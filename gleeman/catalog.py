@@ -65,11 +65,14 @@ def _plain(text: str | None) -> str:
 
 def _title(title: str, series: str = "") -> str:
     """Without edition and series in brackets: "Dune (Unabridged)", "Iron Flame (The Empyrean, 2)"."""
+    # Keep a volume that would otherwise disappear with the catalog's edition notes.
+    title = re.sub(r"[, ]+[(\[]?(?:book|vol(?:ume)?\.?) +0*(\d+)[)\]]?$", r" \1", title, flags=re.I)
+
     def drop(match: re.Match[str]) -> str:
         inside = match.group(1)
         known = series and " ".join(words(series)) in " ".join(words(inside))
         return "" if known or re.search(r"\b(?:unabridged|edition|a novel|book \d+|adaptation|tie-in|vol(?:ume)? \d+)\b", inside, re.I) else match.group(0)
-    return re.sub(r",? Book \d+$", "", re.sub(r"\s*[(\[]([^()\[\]]*)[)\]]", drop, title).strip(), flags=re.I) or title.strip()
+    return re.sub(r"\s*[(\[]([^()\[\]]*)[)\]]", drop, title).strip() or title.strip()
 
 
 def _place(number: str | None) -> float:
@@ -115,8 +118,14 @@ def _wanted_recording(item: dict[str, Any], language: str) -> bool:
             and not BESIDE.search(f"{item.get('title')} {item.get('subtitle') or ''}") and not SET.search(item.get("title") or ""))
 
 
+def same_work(book: Book, other: Book) -> bool:
+    if book.get("number") and other.get("number") and _place(book["number"]) != _place(other["number"]):
+        return False
+    return same_book(book["title"], book["authors"], other["title"], other["authors"], (book.get("series", ""), other.get("series", ""), *other.get("also", [])))
+
+
 def _same(book: Book, other: Book) -> bool:
-    if not same_book(book["title"], book["authors"], other["title"], other["authors"], (book["series"], other["series"], *other["also"])):
+    if not same_work(book, other):
         return False
     near = 1.3 if title_key(book["title"]) == title_key(other["title"]) else 1.1
     return not book["lengths"] or not other["lengths"] or any(1 / near < one / two < near for one in book["lengths"] for two in other["lengths"])
@@ -243,7 +252,7 @@ class Catalog:
         """The first search shows only the best-known recordings of an author, so ask for the others by name."""
         async def ask(book: Book) -> list[Book]:
             found = await self._recordings(title=main_title(book["title"]), author=book["authors"][0], num_results=10)
-            return [other for other in found if same_book(book["title"], book["authors"], other["title"], other["authors"], (book["series"], other["series"]))]
+            return [other for other in found if same_work(book, other)]
         without = [book for book in books if not book["audiobook"] and book["authors"] and (book.get("readers", 0) > 10 or len(books) < 4)]
         answers = await asyncio.gather(*(ask(book) for book in without), return_exceptions=True)
         return [book for answer in answers if not isinstance(answer, BaseException) for book in answer]
@@ -333,4 +342,5 @@ class Catalog:
 
 def key_of(book: Book) -> str:
     """Requests with the same key mean the same book."""
-    return f"{title_key(book['title'])}|{last_name(book['authors'][0]) if book['authors'] else ''}"
+    number = f"|{_place(book['number']):g}" if book.get("number") else ""
+    return f"{title_key(book['title'])}|{last_name(book['authors'][0]) if book['authors'] else ''}{number}"

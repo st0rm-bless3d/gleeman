@@ -15,7 +15,7 @@ from pathlib import Path, PurePosixPath
 
 import mutagen
 
-from gleeman.releases import AUDIO, DRAMATIZED, NOISE, SMALL, Wanted, _Reader
+from gleeman.releases import AUDIO, DRAMATIZED, NOISE, SMALL, Wanted, _Reader, different_volume
 from gleeman.words import full_title, last_name, main_title, same_person, words
 
 log = logging.getLogger("gleeman.checks")
@@ -191,6 +191,8 @@ def _read(path: Path, wanted: Wanted) -> list[str]:
     language = guess_language(text)
     if language and language != wanted.language and wanted.language in WORD_SETS:
         raise Refused("it is in another language")
+    if title and different_volume(title, wanted):
+        raise Refused("it is a different volume")
     if title and authors and wanted.authors and not _agrees(title, authors, text, wanted):
         raise Refused(f"it is \"{title[:60]}\" by {authors[0][:40]}")
     return []

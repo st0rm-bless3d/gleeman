@@ -15,6 +15,10 @@ Book requests for a household: ebooks, audiobooks and comics.
 
 ![Book, requests and refused releases](docs/phone.webp)
 
+## Changes in 1.0.2
+
+- After refusing a recording, Gleeman skips other posts with the same name and size rounded to the nearest MB for that request.
+
 ## Install
 
 Needs [Prowlarr](https://github.com/Prowlarr/Prowlarr) and one of SABnzbd, NZBGet, qBittorrent, Transmission or Deluge.

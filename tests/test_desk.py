@@ -97,6 +97,26 @@ async def test_the_next_release_when_the_first_is_wrong(program, world, ada):
     assert len(world.asked) == questions            # the first search already knew the second release
 
 
+async def test_reposts_of_a_short_recording(program, world, ada, clock):
+    repost = Offer(SHORT.name, SHORT.size + 240_000, SHORT.make, torrent=True)
+    world.offers = [SHORT, repost]
+    await program.desk.ask(ada, WORLDS, ["audiobook"])
+    await turn(program)
+    world.finish()
+    await turn(program)
+    await turn(program)
+    assert state(program)[0] == "missing" and not world.jobs
+    program.settings.save({"releases.prefer": "torrent"})
+    world.offers = [repost, Offer(SHORT.name, SHORT.size + MB, GOOD.make)]
+    clock.go(hours=1)
+    await turn(program)
+    assert program.store.value("SELECT size FROM grabs WHERE state = 'downloading'") == SHORT.size + MB
+    other, refused = program.desk.releases(1)
+    assert other["reason"] == "" and refused["reason"].startswith("it lasts")
+    await program.desk.take(1, refused["id"])
+    assert not program.store.all("SELECT * FROM refused")
+
+
 async def test_a_failed_download(program, world, ada):
     world.offers = [GOOD, SHARED]
     await program.desk.ask(ada, WORLDS, ["audiobook"])

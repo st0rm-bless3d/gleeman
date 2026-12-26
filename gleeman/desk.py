@@ -31,6 +31,9 @@ OPEN = ("asked", "wanted", "missing", "downloading", "importing")
 HOUR, DAY = 3600, 86400
 AGAIN = [HOUR, 6 * HOUR] + [DAY] * 7        # after each search without a result; later once a week
 WORD = {"ebook": "ebook", "audiobook": "audiobook"}
+# Indexers can report slightly different byte counts for the same recording.
+REFUSED = ("x.request = r.request AND x.name = r.name AND (x.size = r.size OR "
+           "(round(x.size / 1e6) = round(r.size / 1e6) AND (SELECT kind FROM requests WHERE id = r.request) = 'audiobook'))")
 
 
 class Enough(Wrong):
@@ -207,8 +210,8 @@ class Desk:
         self.busy.add(number)
         try:
             self.change(number, "wanted", f"{found['name']} was chosen by hand.")
+            self.store.run(f"DELETE FROM refused AS x WHERE request = ? AND EXISTS (SELECT 1 FROM releases r WHERE r.id = ? AND {REFUSED})", number, release)
             await self._drop(number, "replaced by hand")
-            self.store.run("DELETE FROM refused WHERE request = ? AND name = ? AND size = ?", number, found["name"], found["size"])
             if not await self._grab(row, found):
                 raise Wrong(self.store.value("SELECT text FROM events WHERE request = ? ORDER BY id DESC LIMIT 1", number))
         finally:
@@ -216,9 +219,14 @@ class Desk:
 
     # Searching
 
+    def releases(self, number: int) -> list[dict[str, Any]]:
+        return self.store.all("SELECT * FROM (SELECT r.id, r.name, r.size, r.protocol, r.indexer, r.seeders, r.score, r.format, r.kbps, r.collection, r.found, "
+                              f"coalesce((SELECT x.reason FROM refused x WHERE {REFUSED} ORDER BY x.at DESC LIMIT 1), r.reason) AS reason "
+                              "FROM releases r WHERE r.request = ?) ORDER BY reason != '', score DESC LIMIT 100", number)
+
     def _choices(self, number: int) -> list[dict[str, Any]]:
         rows = self.store.all("SELECT r.* FROM releases r WHERE r.request = ? AND r.reason = '' AND r.link != '' AND NOT EXISTS "
-                              "(SELECT 1 FROM refused x WHERE x.request = r.request AND x.name = r.name AND x.size = r.size) ORDER BY r.score DESC", number)
+                              f"(SELECT 1 FROM refused x WHERE {REFUSED}) ORDER BY r.score DESC", number)
         return [row for row in rows if self.later.get((number, row["name"], row["size"]), 0) < time.time()][:8]
 
     @staticmethod

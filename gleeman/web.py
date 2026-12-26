@@ -441,9 +441,7 @@ def create(program: Program, work: bool = True) -> FastAPI:
         found = listed(row, user) | {"events": store.all("SELECT at, text FROM events WHERE request = ? ORDER BY id DESC LIMIT 60", number)}
         if user["role"] == "admin":
             found["place"] = row["place"]
-            found["releases"] = store.all("SELECT r.id, r.name, r.size, r.protocol, r.indexer, r.seeders, r.score, r.format, r.kbps, r.collection, r.found, coalesce(x.reason, r.reason) AS reason "
-                                          "FROM releases r LEFT JOIN refused x ON x.request = r.request AND x.name = r.name AND x.size = r.size WHERE r.request = ? "
-                                          "ORDER BY coalesce(x.reason, r.reason) != '', r.score DESC LIMIT 100", number)
+            found["releases"] = desk.releases(number)
             found["grabs"] = store.all("SELECT name, size, protocol, indexer, client, state, progress, started, ended, reason FROM grabs WHERE request = ? ORDER BY id DESC", number)
         return found
 

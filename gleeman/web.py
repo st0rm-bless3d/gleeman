@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -26,13 +27,12 @@ from gleeman.desk import KINDS, OPEN, Desk
 from gleeman.downloaders import NAMES, client
 from gleeman.indexers import Prowlarr, Trouble, trouble
 from gleeman.libraries import Audiobookshelf, CalibreWeb, Shelves
-from gleeman.store import Store
+from gleeman.store import SESSION_LIFETIME, Store
 from gleeman.words import counted, same_book
 
 log = logging.getLogger("gleeman.web")
 PAGES = Path(__file__).with_name("web")
 COOKIE = NAME.lower()
-MONTHS = 60 * 86400
 COVER_HOSTS = re.compile(r"(?:m\.media-amazon\.com|images-na\.ssl-images-amazon\.com|covers\.openlibrary\.org|(?:[\w-]+\.)*archive\.org|comicvine\.gamespot\.com)")
 HEADERS = {
     "Content-Security-Policy": "default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'self'",
@@ -150,6 +150,11 @@ def create(program: Program, work: bool = True) -> FastAPI:
         answer.headers.setdefault("Cache-Control", "no-store" if request.url.path.startswith("/api/") else "no-cache")
         return answer
 
+    @app.exception_handler(RequestValidationError)
+    async def invalid(_: Request, error: RequestValidationError) -> Response:
+        # Validation errors can include the entire submitted account form.
+        return JSONResponse({"error": "Check the request fields.", "detail": [{"loc": item["loc"], "type": item["type"]} for item in error.errors()]}, 422)
+
     @app.exception_handler(Wrong)
     async def wrong(_: Request, error: Wrong) -> Response:
         detail = error.args[0] if error.args else "Something is wrong."
@@ -196,7 +201,7 @@ def create(program: Program, work: bool = True) -> FastAPI:
     def signed_in(request: Request, user: User) -> Response:
         answer = JSONResponse({"name": user["name"]})
         secure = request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
-        answer.set_cookie(COOKIE, accounts.start(user), max_age=MONTHS, httponly=True, samesite="lax", secure=secure)
+        answer.set_cookie(COOKIE, accounts.start(user), max_age=SESSION_LIFETIME, httponly=True, samesite="lax", secure=secure)
         return answer
 
     @app.get("/health")
@@ -212,7 +217,7 @@ def create(program: Program, work: bool = True) -> FastAPI:
         waiting = store.value("SELECT count(*) FROM requests WHERE state = 'asked'") if user["role"] == "admin" else 0
         return {"name": NAME, "version": VERSION, "first": False, "waiting": waiting, "trouble": len(desk.trouble | shelves.trouble) if user["role"] == "admin" else 0,
                 "kinds": {kind: desk.able(kind) for kind in KINDS}, "comics": comics.ready, "both": settings["requests.both"],
-                "user": {"id": user["id"], "name": user["name"], "role": user["role"], "trusted": bool(user["trusted"]) or user["role"] == "admin", "notify": user["notify"], "shelf": user["shelf"] if calibreweb.ready else None, "password": bool(user["password"])}}
+                "user": {"id": user["id"], "name": user["name"], "role": user["role"], "trusted": bool(user["trusted"]) or user["role"] == "admin", "notify": bool(user["notify"]), "shelf": user["shelf"] if calibreweb.ready else None, "password": bool(user["password"])}}
 
     @app.post("/api/setup")
     async def setup(request: Request, body: Login) -> Response:

@@ -19,6 +19,7 @@ Book requests for a household: ebooks, audiobooks and comics.
 
 - After refusing a recording, Gleeman skips other posts with the same name and size rounded to the nearest MB for that request.
 - Administrators can choose **Take** on a finished request. To start a new request for an owned book, send `again: true` to `POST /api/requests`.
+- Sessions expire after 60 days of inactivity. Account and settings responses show whether a notification address is set. Validation errors omit submitted values.
 
 ## Install
 
@@ -86,7 +87,7 @@ Environment only: `GLEEMAN_DATA` (`/data`), `GLEEMAN_PORT` (`8270`), `GLEEMAN_LO
 
 **Single sign-on** (Authelia, Authentik). Also set `access.header`, for example `Remote-User`. It only counts from `access.proxies`. Accounts are created on first visit.
 
-**Messages.** `https://ntfy.sh/topic`, a Discord webhook, `https://gotify.example.com/message?token=…`, `tgram://bot-token/chat-id`, or `json+https://…` (administrators only).
+**Messages.** `https://ntfy.sh/topic`, a Discord webhook, `https://gotify.example.com/message?token=…`, `tgram://bot-token/chat-id`, or `json+https://…` (administrators only). Use **Remove** to clear a saved address.
 
 **API.** Create a key on the page and send it as `X-Api-Key`. Calls are listed at `/api/openapi.json`, health at `/health`.
 

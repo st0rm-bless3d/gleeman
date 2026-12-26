@@ -468,3 +468,24 @@ async def test_an_administrator_can_choose_another_copy(program, page, member, w
     changed = answer.json()
     assert (changed["id"], changed["state"], changed["finished"], changed["progress"], changed["link"]) == (number, "downloading", 0, 0, "")
     assert not program.desk.show(number)["place"] and len(world.jobs) == 1
+
+
+async def test_a_dormant_session_cannot_be_renewed_before_cleanup(page, clock):
+    await sign_in(page)
+    clock.go(days=61)
+    assert (await page.get("/api/me")).json()["user"] is None
+
+
+async def test_validation_errors_omit_the_submitted_fields(page):
+    answer = await page.post("/api/login", json={"password": "sample input"})
+    assert answer.status_code == 422
+    assert "sample input" not in answer.text
+
+
+async def test_notification_addresses_are_write_only(page):
+    await sign_in(page)
+    address = "https://ntfy.sh/synthetic-topic"
+    await page.put("/api/settings", json={"notify.admins": address})
+    await page.patch("/api/me", json={"notify": address})
+    assert (await page.get("/api/settings")).json()["notify.admins"]["value"] is True
+    assert (await page.get("/api/me")).json()["user"]["notify"] is True

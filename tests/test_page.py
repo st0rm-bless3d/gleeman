@@ -194,7 +194,12 @@ async def test_all_other_pages(program, world, books, visit, size):
         await ada.press("Ask for the comic")
         await ada.press("Close")
 
+        program.settings.save({"notify.admins": "https://ntfy.sh/updates"})
         await ada.open("#/settings")
+        messages = ada.page.locator("form", has_text="Messages for administrators")
+        await messages.get_by_role("button", name="Remove").click()
+        await ada.look()
+        assert not program.settings["notify.admins"]
         await ada.write("Lowest bit rate", "5000")
         await ada.page.locator("form", has_text="Lowest bit rate").get_by_role("button", name="Save").click()
         await ada.sees("Choose a number from 0 to 320.")

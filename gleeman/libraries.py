@@ -19,12 +19,13 @@ from gleeman import AGENT
 from gleeman.checks import SOUND, TEXT
 from gleeman.config import Settings
 from gleeman.indexers import Trouble, trouble
-from gleeman.releases import SEGMENT, SMALL, Wanted, _Reader
+from gleeman.releases import ORDINALS, SEGMENT, SMALL, Wanted, _Reader, volume
 from gleeman.words import counted, full_title, main_title, same_author, same_book, title_key, words
 
 log = logging.getLogger("gleeman.libraries")
 Book = dict[str, Any]
 FRESH = 600                 # seconds until the lists are read again
+EDITION = re.compile(rf"[\s,:–—-]+(?:{'|'.join(ORDINALS)}|\d+(?:st|nd|rd|th))(?: anniversary)? edition$", re.I)
 
 
 @dataclass(frozen=True)
@@ -219,22 +220,29 @@ class Shelves:
         lengths = book.get("lengths") or []
         if kind == "audiobook" and (number := self.by_asin.get(book.get("asin") or "-")) is not None:
             return self.books[number]
-        needed = [word for word in words(main_title(full_title(book["title"]))) if word not in SMALL] or words(book["title"])
+        title = EDITION.sub("", book["title"])
+        needed = [word for word in words(main_title(full_title(title))) if word not in SMALL] or words(title)
         numbers = set.intersection(*(self.by_word.get(word, set()) for word in needed)) if needed else set()
         reader = None
         for number in sorted(numbers):
             other = self.books[number]
             if other.kind != kind or book["authors"] and other.authors and not same_author(book["authors"], other.authors):
                 continue
-            if kind == "audiobook" and other.minutes and lengths and not any(0.7 < other.minutes / length < 1.5 for length in lengths):
-                continue            # an abridged copy, a sample, or another book of the series
-            if same_book(book["title"], book["authors"], other.title, other.authors, (book.get("series") or "", *(book.get("also") or []))):
-                return other
             if reader is None:
-                reader = _Reader(Wanted(kind, book["title"], tuple(book["authors"]), book.get("series") or "", book.get("number") or "", subtitle=book.get("subtitle") or "", also=tuple(book.get("also") or [])))
-            if reader.title_in([part for part in SEGMENT.split(other.title) if part and part.strip()])[0] == "exact":
+                reader = _Reader(Wanted(kind, title, tuple(book["authors"]), book.get("series") or "", book.get("number") or "", subtitle=book.get("subtitle") or "", also=tuple(book.get("also") or [])))
+            theirs = EDITION.sub("", other.title)
+            if (numbered := volume(theirs)) and numbered != (reader.number or "1"):
+                continue
+            if kind == "audiobook" and other.minutes and lengths:
+                # Recordings of the same work can differ in length. Still exclude samples.
+                low, high = (0.5, 2.0) if book["authors"] and other.authors and title_key(title) == title_key(theirs) else (0.7, 1.5)
+                if not any(low <= other.minutes / length <= high for length in lengths):
+                    continue
+            if same_book(title, book["authors"], theirs, other.authors, (book.get("series") or "", *(book.get("also") or []))):
+                return other
+            if reader.title_in([part for part in SEGMENT.split(theirs) if part and part.strip()])[0] == "exact":
                 return other
             near = kind == "audiobook" and other.minutes and any(0.95 < other.minutes / length < 1.05 for length in lengths)
-            if near and len(needed) > 1 and title_key(other.title).startswith(title_key(main_title(book["title"]))):
+            if near and len(needed) > 1 and title_key(theirs).startswith(title_key(main_title(title))):
                 return other
         return None

@@ -27,6 +27,18 @@ async def test_find_an_audiobook(program, world):
     assert find("ebook", book("Dracula", "Bram Stoker")) is None
 
 
+async def test_another_edition_of_an_owned_book(program, world):
+    world.owns("Copper Skies", "Ada Grey", 650, asin="B000000001")
+    world.owns("Winter Harbors, 2nd Edition", "Ada Grey", 400)
+    world.owns("Glass Cities, Book 10", "Ada Grey", 400)
+    await program.shelves.ready()
+    find = program.shelves.find
+    assert find("audiobook", book("Copper Skies, Second Edition", "Ada Grey", 400, asin="B000000002")).id == "item-1"
+    assert find("audiobook", book("Copper Skies", "Ada Grey", 400, asin="B000000002")).id == "item-1"
+    assert find("audiobook", book("Winter Harbors", "Ada Grey", 400)).id == "item-2"
+    assert find("audiobook", book("Glass Cities, Book 1", "Ada Grey", 400)) is None
+
+
 async def test_a_reader_whose_name_has_other_letters(program):
     program.settings.save({"calibreweb.url": "http://calibre-web", "calibreweb.header": "X-Remote-User"})
     assert await program.calibreweb.shelves("Zoë") == {"7": "Kobo & more"}

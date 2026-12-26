@@ -133,6 +133,8 @@ def _series(name: str) -> list[str]:
 def _spoken(text: list[str], title: list[str]) -> bool:
     if text == title:
         return True
+    if [word for word in text if word.isdigit()] != [word for word in title if word.isdigit()]:
+        return False
     ours, theirs = " ".join(title), " ".join(text)
     return len(ours) >= 12 and abs(len(ours) - len(theirs)) <= 2 and difflib.SequenceMatcher(None, ours, theirs).ratio() >= 0.94
 

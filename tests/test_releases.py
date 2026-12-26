@@ -37,6 +37,7 @@ def test_the_wanted_book(wanted, name, size):
 
 
 @pytest.mark.parametrize("wanted, name, size, reason", [
+    (Wanted("ebook", "iOS 6 Programming Cookbook", ("Ada Writer",)), "iOS 7 Programming Cookbook - Ada Writer (epub)", 1, "another title"),
     (WORLDS, "H. G. Wells - The Time Machine (Unabridged) M4B", 190, "another title"),
     (WORLDS, "Jeff Wayne - The War of the Worlds MP3", 190, "by someone else: Jeff Wayne"),
     (WORLDS, "H. G. Wells - The War of the Worlds (BBC Radio Drama) MP3", 190, "a dramatization"),

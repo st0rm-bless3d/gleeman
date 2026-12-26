@@ -91,3 +91,15 @@ async def test_a_name_without_end_is_cut_off(program, world):
     world.offers = [Offer(f"H. G. Wells - The War of the Worlds MP3 {'-' * 20_000}", 180_000_000, nothing)]
     verdicts, _ = await program.prowlarr.search(WORLDS, Preferences())
     assert [len(verdict.release.name) for verdict in verdicts] == [500]
+
+
+async def test_bad_rows_do_not_discard_the_other_results(program, monkeypatch):
+    source = (await program.prowlarr.sources())[0]
+    row = {"title": NAME, "size": 190_000_000, "downloadUrl": "http://prowlarr/download"}
+
+    async def search(*args, **query):
+        return [None, row | {"size": 2**64}, row | {"grabs": -1}, row | {"protocol": "unknown"}, row]
+
+    monkeypatch.setattr(program.prowlarr, "_get", search)
+    (release,) = await program.prowlarr._ask(source, "worlds", None)
+    assert release.name == NAME and release.protocol == source.protocol

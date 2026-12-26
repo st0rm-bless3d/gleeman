@@ -203,3 +203,8 @@ async def test_untrusted_download_paths(program, world):
     file.touch()
     await client(program.http, program.settings, "usenet")._sweep(str(world.downloads / ".." / world.downloads.name / own.name), own.name)
     assert file.exists()
+
+
+def test_truncated_torrent_after_metadata():
+    with pytest.raises(Gone):
+        torrent_hash(media.torrent("Sky")[:-1])

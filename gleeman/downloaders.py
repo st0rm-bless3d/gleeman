@@ -54,7 +54,10 @@ def _end(data: bytes, at: int) -> int:
     colon = data.index(b":", at, at + 12)
     if not data[at:colon].isdigit():        # int() also takes "-3", and the reading would go back and forth for ever
         raise ValueError
-    return colon + 1 + int(data[at:colon])
+    end = colon + 1 + int(data[at:colon])
+    if end > len(data):
+        raise ValueError
+    return end
 
 
 def torrent_hash(data: bytes) -> str:
@@ -62,15 +65,20 @@ def torrent_hash(data: bytes) -> str:
     try:
         if data[:1] != b"d":
             raise ValueError
-        at = 1
+        at, info = 1, b""
         while data[at:at + 1] != b"e":
+            if not data[at:at + 1].isdigit():
+                raise ValueError
             value = _end(data, at)
             end = _end(data, value)
             if data[at:value] == b"4:info":
+                if info or data[value:value + 1] != b"d":
+                    raise ValueError
                 info = data[value:end]
-                # Version 2 torrents without the old piece list are known by the shortened SHA-256.
-                return hashlib.sha1(info, usedforsecurity=False).hexdigest() if b"6:pieces" in info else hashlib.sha256(info).hexdigest()[:40]
             at = end
+        if info and at == len(data) - 1:
+            # Version 2 torrents without the old piece list are known by the shortened SHA-256.
+            return hashlib.sha1(info, usedforsecurity=False).hexdigest() if b"6:pieces" in info else hashlib.sha256(info).hexdigest()[:40]
     except (ValueError, IndexError, RecursionError):
         pass
     raise Gone("The source sent a damaged torrent file.")

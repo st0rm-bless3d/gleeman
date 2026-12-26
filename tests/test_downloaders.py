@@ -194,3 +194,12 @@ async def test_release_redirects_stay_with_the_source():
         with pytest.raises(Gone):
             await fetch(http, "http://source/download", "usenet", "Test", "http://source")
     assert calls == ["source"]
+
+
+async def test_untrusted_download_paths(program, world):
+    own = world.downloads / "Test Book"
+    own.mkdir()
+    file = own / "keep.txt"
+    file.touch()
+    await client(program.http, program.settings, "usenet")._sweep(str(world.downloads / ".." / world.downloads.name / own.name), own.name)
+    assert file.exists()

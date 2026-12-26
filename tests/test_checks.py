@@ -212,3 +212,11 @@ def test_languages():
     assert guess_language(media.prose(count=400)) == "en"
     assert guess_language(media.prose(media.GERMAN, 400)) == "de"
     assert guess_language("too short") == ""
+
+
+def test_a_link_is_not_a_download(tmp_path):
+    source = media.epub(tmp_path / "original.epub", "Emma", "Jane Austen")
+    link = tmp_path / "download.epub"
+    link.symlink_to(source)
+    with pytest.raises(Refused):
+        ebook(link, EMMA)

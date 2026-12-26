@@ -411,7 +411,7 @@ class Desk:
         number, kind, book = row["id"], row["kind"], json.loads(row["book"])
         path = Path(self.settings.local_path(state.path))
         library = Path(self.settings[f"{kind}s.folder"])
-        if not state.path or not await asyncio.to_thread(os.path.exists, path):         # also False where this program may not look
+        if not await asyncio.to_thread(self.settings.safe_download, path) or not await asyncio.to_thread(os.path.exists, path):         # also False where this program may not look
             self.trouble["paths"] = f"{grab['client']} saved a book in {state.path or 'an unknown place'}, and this program cannot see that place. Check the download paths in the settings, and the rights of the folder."
             self.store.change("requests", number, note="Downloaded, but the files cannot be found.")
             return

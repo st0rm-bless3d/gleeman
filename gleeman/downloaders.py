@@ -157,12 +157,13 @@ class Client:
     async def _sweep(self, place: str, name: str) -> None:
         """Usenet programs forget a complete download but leave its files, so remove the folder or the single file that has the name of the download."""
         path = Path(self.settings.local_path(place))
+        if not self.settings.safe_download(path):
+            return
         its = re.compile(re.escape(name) + r"(?:[ ._(#-]{1,3}\d{1,3}\)?)?")          # both add a number when the name exists already
         if name.casefold() == self.category.casefold():
             return
-        shared = [Path(self.settings[f"{kind}s.folder"] or "/") for kind in ("ebook", "audiobook")] + [Path(ours) for _, ours in self.settings["paths"]]
         for own in (path, path.parent) if len(re.findall(r"\w+", name)) > 1 else (path,):        # "complete" may be the folder of all downloads
-            if len(name) > 2 and len(own.parts) > 2 and its.fullmatch(own.stem if own.is_file() else own.name) and not any(folder.is_relative_to(own) for folder in shared):
+            if len(name) > 2 and len(own.parts) > 2 and its.fullmatch(own.stem if own.is_file() else own.name) and (own == path or self.settings.safe_download(own)):
                 if own.is_file():
                     own.unlink()
                 else:

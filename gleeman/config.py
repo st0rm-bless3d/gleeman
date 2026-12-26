@@ -6,6 +6,7 @@ import ipaddress
 import json
 import os
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -177,3 +178,28 @@ class Settings:
             if path == there or path.startswith(there.rstrip("/") + "/"):
                 return here.rstrip("/") + path[len(there.rstrip("/")):]
         return path
+
+    def safe_download(self, path: Path) -> bool:
+        """Never follow a download into a library or through a symbolic link."""
+        if not path.is_absolute() or ".." in path.parts:
+            return False
+        try:
+            if any(part.is_symlink() for part in (*reversed(path.parents), path)):
+                return False
+        except OSError:
+            return False
+        roots = [Path(root) for _, root in self["paths"]]
+        if any(root.is_relative_to(path) for root in roots):
+            return False
+        for key in ("ebooks.folder", "audiobooks.folder", "calibre.folder"):
+            if not self[key]:
+                continue
+            library = Path(self[key]).resolve()
+            if library.is_relative_to(path):
+                return False
+            # Calibre's database may be beside an explicitly mapped download folder.
+            if key == "calibre.folder" and any(root != library and root.is_relative_to(library) and path.is_relative_to(root) for root in roots):
+                continue
+            if path.is_relative_to(library):
+                return False
+        return True

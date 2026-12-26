@@ -53,6 +53,8 @@ class Contents:
 
 def _files(place: Path) -> list[Path]:
     """The files of a download. Raises OSError when a part of it may not be read, which says nothing about the release."""
+    if place.is_symlink():
+        raise Refused("the download is a symbolic link")
     if place.is_file():
         found = [place]
     elif place.is_dir():

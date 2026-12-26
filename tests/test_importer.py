@@ -166,3 +166,14 @@ def test_what_a_stop_left_behind(tmp_path):
     os.utime(book, (1, 1))
     importer.tidy(tmp_path)
     assert sorted(path.name for path in tmp_path.iterdir()) == [".gleeman-2", "Emma"]
+
+
+def test_filing_stays_in_the_library(tmp_path):
+    library, outside = tmp_path / "library", tmp_path / "elsewhere"
+    library.mkdir()
+    outside.mkdir()
+    (library / GODS["authors"][0]).symlink_to(outside, target_is_directory=True)
+    source = media.mp3(tmp_path / "download.mp3", 100)
+    with pytest.raises(OSError):
+        store_audiobook(Contents([source], "mp3"), library, "{author}/{title}", GODS)
+    assert not list(outside.iterdir())

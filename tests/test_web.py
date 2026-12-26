@@ -504,3 +504,37 @@ async def test_filed_covers_follow_the_same_rules_as_page_covers(program, monkey
         monkeypatch.setattr(program.desk, "http", http)
         assert not await program.desk._cover(WORLDS)
         assert calls == ["m.media-amazon.com"]
+
+
+async def test_new_search_cancels_the_old_catalogue_request(program, page, monkeypatch):
+    await sign_in(page)
+    started, stopped = asyncio.Event(), asyncio.Event()
+
+    async def delayed(text):
+        if text == "slow":
+            started.set()
+            try:
+                await asyncio.sleep(30)
+            finally:
+                stopped.set()
+        return []
+
+    monkeypatch.setattr(program.catalog, "search", delayed)
+    old = asyncio.create_task(page.get("/api/search/full?q=slow"))
+    await asyncio.wait_for(started.wait(), 2)
+    assert (await page.get("/api/search/full?q=fast")).status_code == 200
+    assert (await old).status_code == 409 and stopped.is_set()
+
+
+async def test_typeahead_reuses_an_answer_and_limits_catalogue_calls(program, page, member, world):
+    world.recordings = [recording("B000000004", "Little Sky", "Mia Rain")]
+    (book,) = (await member.get("/api/search?q=little+sky")).json()
+    world.calls.clear()
+    assert (await member.get("/api/search/local?q=li")).json()["books"] == [book]
+    assert (await member.get("/api/search/local?q=little+sky")).json()["complete"]
+    assert (await member.get("/api/search/quick?q=little+sky")).json()["books"] == [book]
+    assert not world.calls
+    for _ in range(119):
+        await member.get("/api/search?q=little+sky")
+    assert (await member.get("/api/search?q=other")).status_code == 429
+    assert (await page.get("/api/search?q=other")).status_code == 200

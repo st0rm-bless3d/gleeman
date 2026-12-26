@@ -15,6 +15,10 @@ Book requests for a household: ebooks, audiobooks and comics.
 
 ![Book, requests and refused releases](docs/phone.webp)
 
+## New in 1.2.0
+
+Start typing a title, author, series or narrator. Results appear after two letters. Press Enter to search comics.
+
 ## New in 1.1.0
 
 Tap play on a cover to hear the narrator. Open the book to compare recordings and ask for the one you like. Gleeman looks for that narrator and checks the running time after download. It streams the sample through your server without saving it. If Audible has no sample, pressing play searches Apple for a matching preview.
@@ -109,7 +113,7 @@ Environment only: `GLEEMAN_DATA` (`/data`), `GLEEMAN_PORT` (`8270`), `GLEEMAN_LO
 
 ## Privacy
 
-Searches go to Audible's catalogue, [Open Library](https://openlibrary.org) and your indexers.
+After two letters, Audible receives the words typed so far. Searches go to Audible's catalogue, [Open Library](https://openlibrary.org) and your indexers.
 
 ## Development
 

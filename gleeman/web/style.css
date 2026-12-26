@@ -285,3 +285,9 @@ summary { cursor: pointer; font-family: var(--serif); font-size: 1.2rem; font-we
   .book { gap: .9rem; }
   .listening { gap: .3rem; font-size: .9rem; }
 }
+
+.results { grid-template-columns: minmax(0, 1fr); }
+#search[aria-busy] .icon { color: var(--accent); animation: breathe .75s ease-in-out infinite alternate; }
+.related { display: flex; gap: 1.2rem; white-space: nowrap; overflow-x: auto; scrollbar-width: thin; }
+.related a { padding-block: .3rem; text-decoration: none; }
+.related a:hover { text-decoration: underline; }

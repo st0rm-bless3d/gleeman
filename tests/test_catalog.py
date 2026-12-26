@@ -4,7 +4,8 @@ import httpx
 import pytest
 from world import recording, work
 
-from gleeman.catalog import _plain, from_audible, merge
+from gleeman.catalog import _plain, from_audible, links_for, merge
+from gleeman.libraries import Owned
 
 pytestmark = pytest.mark.anyio
 
@@ -80,6 +81,90 @@ async def test_an_author_with_the_announced_books_first(program, world):
     world.recordings = [recording("B000000001", "Little known", "Ann Lee", **rated(3)), recording("B000000002", "Famous", "Ann Lee", **rated(9000)),
                         recording("B000000003", "Announced", "Ann Lee", release_date="2099-01-01", **rated(0)), recording("B000000004", "Another", "Ann Leeson")]
     assert [book["title"] for book in await program.catalog.by_author("Ann Lee")] == ["Announced", "Famous", "Little known"]
+
+
+async def test_unfinished_last_word_and_a_complete_match(program, world):
+    world.recordings = [recording("B000000001", "Hail Mallow", "Iso Lee"), recording("B000000002", "Hail March", "Iso Lee"),
+                        recording("B000000003", "The Earthworm", "Iso Lee")]
+
+    async def candidates(**query):
+        return [from_audible(item) for item in world.recordings]
+
+    program.catalog._recordings = candidates
+    assert [book["title"] for book in await program.catalog.search("hail ma")] == ["Hail Mallow", "Hail March"]
+    assert [book["title"] for book in await program.catalog.search("hail m")] == ["Hail Mallow", "Hail March"]
+    assert [book["title"] for book in await program.catalog.search("hail mallow")] == ["Hail Mallow"]
+    assert [book["title"] for book in await program.catalog.search("ea")] == ["The Earthworm"]
+
+
+async def test_one_extra_call_for_the_leading_ebook(program, world):
+    world.works = [work(f"OL{index}W", title, "Ian Birch", 1995) for index, title in enumerate(["Night Pines", "Night Pines at Sea", "Night Pines Above"])]
+    calls = []
+
+    async def candidates(**query):
+        calls.append(query)
+        if "title" in query:
+            return [from_audible(recording("B000000001", "Night Pines", "Ian Birch"))]
+        return []
+
+    program.catalog._recordings = candidates
+    books = await program.catalog.search("Night Pines")
+    assert len(calls) == 2 and books[0]["audiobook"] and len(books) == 3
+
+
+async def test_the_library_and_remembered_searches_work_offline(program, world):
+    library = [Owned("ebook", "test", "Cold Light", ("Ian Birch",))]
+    (local,) = program.catalog.known("cold li", library)
+    assert (await program.catalog.book(local["id"]))["title"] == "Cold Light"
+    world.recordings = [recording("B000000001", "White Light", "Ian Birch")]
+    (book,) = await program.catalog.search("White Light")
+    world.calls.clear()
+    assert {entry["title"] for entry in program.catalog.known("bir", library)} == {"Cold Light", "White Light"}
+    assert program.catalog.cached("WHITE light") == [book]
+    assert not world.calls
+
+
+async def test_suggestions_use_one_batch_and_match_the_reader(program, world, monkeypatch):
+    world.recordings = [recording(f"B{index:09d}", title, "Ian Birch", narrators=[{"name": reader}])
+                        for index, (title, reader) in enumerate([("Blue Pines", "Aya Ross"), ("Blue Creek", "Aya Ross"), ("Red Oaks", "Aya Stone")])]
+    rows = [{"__component_type": "AsinRow", "product_metadata": {"asin": item["asin"], "author_name": {"value": "Ian Birch"}}} for item in world.recordings]
+    rows += [{"__component_type": "AsinRow", "product_metadata": {"asin": "B000000009", "number_of_children": 1, "author_name": {"value": "Ian Birch"}}},
+             {"__component_type": "AsinRow", "product_metadata": {"asin": "B000000008"}},
+             {"__component_type": "AuthorItemV2", "person_metadata": {"name": {"value": "Aya Rossiter"}}},
+             {"__component_type": "CollectionRowItem", "title": {"value": "Aya Rose"}, "series_asin": "B000000007"}]
+    calls = []
+
+    async def audible(url, **query):
+        calls.append(query)
+        if url.endswith("/searchsuggestions"):
+            return {"model": {"items": [{"model": row} for row in rows]}}
+        assert set(query["asins"].split(",")) == {item["asin"] for item in world.recordings}
+        return {"products": world.recordings}
+
+    monkeypatch.setattr(program.catalog, "_json", audible)
+    books, links = await program.catalog.quick("aya ro")
+    assert [book["title"] for book in books] == ["Blue Pines", "Blue Creek"]
+    assert {link["name"] for link in links} == {"Aya Ross", "Aya Rossiter", "Aya Rose"}
+    assert not links_for("the pines", books)
+    assert await program.catalog.quick("Aya Ro") == (books, links)
+    assert len(calls) == 2
+
+    async def none(**query):
+        return []
+
+    monkeypatch.setattr(program.catalog, "_recordings", none)
+    assert await program.catalog.search("aya ro") == books
+
+
+async def test_narrator_credits_and_release_order(program, monkeypatch):
+    async def audible(**query):
+        assert query["narrator"] == "Aya Ross" and query["products_sort_by"] == "-ReleaseDate"
+        return {"products": [recording("B000000001", "Old", "Ian Birch", narrators=[{"name": "Aya Ross"}]),
+                             recording("B000000002", "New", "Ian Birch", narrators=[{"name": "Aya Ross"}, {"name": "Li Fox"}], release_date="2099-10-20"),
+                             recording("B000000003", "Other", "Ian Birch", narrators=[{"name": "Aya Rossiter"}])]}
+
+    monkeypatch.setattr(program.catalog, "_audible", audible)
+    assert [book["title"] for book in await program.catalog.by_narrator("Aya Ross")] == ["New", "Old"]
 
 
 def test_the_better_known_recording_gives_its_name():

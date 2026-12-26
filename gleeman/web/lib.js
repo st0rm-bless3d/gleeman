@@ -38,10 +38,10 @@ export class Refused extends Error {
 }
 
 /** Ask the server. Without a body this is a GET. */
-export async function api(path, body, method = body === undefined ? "GET" : "POST") {
+export async function api(path, body, method = body === undefined ? "GET" : "POST", signal) {
   let answer;
   try {
-    answer = await fetch(`api/${path}`, body === undefined ? { method } : { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    answer = await fetch(`api/${path}`, body === undefined ? { method, signal } : { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   } catch {
     throw new Refused("The server cannot be reached.");
   }

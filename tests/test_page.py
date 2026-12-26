@@ -288,3 +288,52 @@ async def test_listen_and_choose_a_recording_on_a_phone(world, visit, monkeypatc
         await bob.press("Close")
         await bob.press("Requests", "link")
         await bob.sees("The Glass Tide", "Evan North")
+
+
+async def test_late_results_leave_the_last_query_and_its_cover_in_place(program, world, visit):
+    world.recordings = [recording("B000000011", "Glass Bay", "Mae Ford"), recording("B000000012", "Glass Birds", "Mae Ford")]
+    await program.catalog.search("glass")
+    async with visit(PHONE) as ada:
+        await ada.enter("ada", "Create")
+        await ada.open("#/")
+        page = ada.page
+        # A proxy can answer from its buffer even after the browser has cancelled its request.
+        await page.evaluate("""() => {
+          const ask = window.fetch;
+          window.fetch = async (path, options) => {
+            if (!path.includes('api/search/')) return ask(path, options);
+            const text = new URL(path, location.href).searchParams.get('q');
+            if (text === 'glass b' && path.includes('/full')) {
+              window.slow = true;
+              await new Promise(resolve => { window.finish = resolve; });
+              const old = await ask('api/search?q=birds');
+              const answer = Response.json({ books: await old.json(), links: [], complete: true });
+              window.delivered = true;
+              return answer;
+            }
+            return ask(path, options);
+          };
+        }""")
+        field = page.get_by_label("Search", exact=True)
+        await field.fill("glass b")
+        await page.wait_for_function("() => window.slow")
+        await ada.sees("Glass Bay")
+        image = await page.get_by_role("link", name=re.compile("Glass Bay")).locator(".cover").element_handle()
+        await field.press("a")
+        await web.expect(page.locator(".grid .card")).to_have_count(1)
+        await web.expect(page.locator(".results [role=status]")).to_have_text("1 result")
+        await page.wait_for_function("() => !document.querySelector('[aria-busy=true]')")
+        await page.evaluate("window.finish()")
+        await page.wait_for_function("() => window.delivered")
+        await web.expect(field).to_be_focused()
+        await web.expect(field).to_have_value("glass ba")
+        await ada.sees("Glass Bay")
+        assert await image.evaluate("image => image.isConnected")
+        await web.expect(page.get_by_text("Glass Birds")).to_have_count(0)
+        await page.reload()
+        await web.expect(field).to_have_value("glass ba")
+        await ada.sees("Glass Bay")
+        await page.go_back()
+        await web.expect(field).to_have_value("")
+        await ada.look()
+        assert "q=" not in page.url

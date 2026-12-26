@@ -59,6 +59,7 @@ export async function refresh(all = true) {
 
 export function signedOut() {
   stopSample();
+  books.stopSearch();
   me = { ...me, user: null };
   stop("page");
   stop("sheet");
@@ -80,12 +81,15 @@ function draw() {
     stop("page");
     layer = "page";
     const show = PAGES[parts[0]] ?? books.discover;
-    main.replaceChildren(show({ parts, query: rest }));
+    books.stopSearch();
+    const content = show({ parts, query: rest });
+    if (content !== main.firstChild) main.replaceChildren(content);
     document.title = [main.querySelector("h1")?.textContent, me.name].filter(Boolean).join(" · ");
     if (!again) scrollTo(0, 0);
     document.querySelectorAll("[data-page]").forEach((link) => (link.dataset.page === (parts[0] in { author: 1, series: 1 } ? "" : parts[0]) ? link.setAttribute("aria-current", "page") : link.removeAttribute("aria-current")));
     const field = document.querySelector("#search input");
-    if (document.activeElement !== field) field.value = parts[0] === "" ? (rest.q ?? "") : "";
+    const value = parts[0] === "" ? (rest.q ?? "") : "";
+    if (field.value.trim() !== value && !(document.activeElement === field && field.value.trim().length === 1 && !value)) field.value = value;
   }
   sheet(book, request);
 }
@@ -127,8 +131,28 @@ function frame() {
   const link = (page, name, text, number = 0) => h("a", { href: `#/${page}`, "data-page": page }, icon(name), h("span", {}, text), count(number));
   const links = () => [link("", "search", "Find"), link("requests", "inbox", "Requests", me.waiting), link("following", "bookmark", "Following"), admin && link("settings", "settings", "Settings", me.trouble), link("account", "user", me.user.name)];
   if (!document.querySelector("main")) {
-    const field = h("input", { type: "search", placeholder: me.comics ? "Title, author, ISBN or comic" : "Title, author or ISBN", "aria-label": "Search", enterkeyhint: "search", autocomplete: "off", autocapitalize: "off", spellcheck: "false" });
-    const search = h("form", { id: "search", role: "search", onsubmit: (event) => { event.preventDefault(); field.blur(); const text = field.value.trim(); go(text ? `#/?q=${encodeURIComponent(text)}` : "#/"); } }, icon("search"), field);
+    const field = h("input", { type: "search", placeholder: me.comics ? "Title, author, narrator, ISBN or comic" : "Title, author, narrator or ISBN", "aria-label": "Search", enterkeyhint: "search", autocomplete: "off", autocapitalize: "off", spellcheck: "false" });
+    const find = (submit) => {
+      const { parts, query } = read();
+      const searching = !parts[0] && !!query.q;
+      const comics = searching && query.in === "comics";
+      const text = field.value.trim();
+      if (!submit && (comics && text || text.length === 1 && !searching)) return;
+      if (!searching && text.length < 2 && parts[0] === "") return;
+      const address = new URLSearchParams(parts[0] ? {} : query);
+      if (text.length >= 2) address.set("q", text);
+      else address.delete("q");
+      if (!text) address.delete("in");
+      go(`#/${address.size ? `?${address}` : ""}`, searching);
+    };
+    field.addEventListener("input", (event) => {
+      if (!event.isComposing) find(false);
+    });
+    const search = h("form", { id: "search", role: "search", onsubmit: (event) => {
+      event.preventDefault();
+      field.blur();
+      find(true);
+    } }, icon("search"), field);
     root.replaceChildren(h("header", { class: "top" }, h("a", { class: "brand", href: "#/", "aria-label": me.name }, h("img", { src: "icon.svg", alt: "" }), h("span", {}, me.name)), search, h("nav", { class: "links", "aria-label": "Pages" })), h("main", { tabindex: "-1" }));
   }
   document.querySelector(".links").replaceChildren(...links().filter(Boolean));

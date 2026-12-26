@@ -25,7 +25,7 @@ export function card(book, number = "") {
   picture.append(marks(book) ?? "");
   if (number) picture.append(h("span", { class: "nth" }, number));
   const link = h("a", { href: place(book) }, picture, h("strong", {}, book.title), h("span", {}, book.authors.length ? book.authors.slice(0, 2).join(", ") : [book.publisher, book.year || ""].filter(Boolean).join(", ")));
-  return h("div", { class: "card" }, link, corner(book));
+  return h("div", { class: "card", "data-book": book.id }, link, corner(book));
 }
 
 const grid = (books) => h("div", { class: "grid" }, books.map((book) => card(book)));
@@ -34,18 +34,109 @@ const grid = (books) => h("div", { class: "grid" }, books.map((book) => card(boo
 
 export function discover({ query }) {
   const text = (query.q ?? "").trim();
-  return text ? results(text, query.in === "comics" && me.comics) : shelves(query);
+  if (!text) return shelves(query);
+  if (!document.querySelector("main .results")) {
+    shelfPosition = scrollY;
+    scrollTo(0, 0);
+  }
+  return results(text, query.in === "comics" && me.comics);
+}
+
+let shelfPosition = 0;
+let search;
+let activity;
+let announcement;
+
+export function stopSearch() {
+  clearTimeout(activity);
+  clearTimeout(announcement);
+  search?.abort();
+  document.querySelector("#search")?.removeAttribute("aria-busy");
 }
 
 function results(text, comics) {
-  const page = h("section", { class: "page" }, h("h1", { class: "unseen" }, `Books for “${text}”`));
-  if (me.comics) page.append(choices("What to search", [["", "Books"], ["comics", "Comics"]], comics ? "comics" : "", (value) => go(`#/?${new URLSearchParams({ q: text, ...(value ? { in: value } : {}) })}`, true)));
-  page.append(
-    later(api(`${comics ? "comics" : "search"}?q=${encodeURIComponent(text)}`), (books) =>
-      books.length ? grid(books) : empty("search", `Nothing found for “${text}”`, "Try the title and the author's last name, or the ISBN."),
-    skeleton()),
-  );
+  const page = document.querySelector("main .results") ?? h("section", { class: "page results" });
+  const count = page.querySelector('[role="status"]') ?? h("span", { class: "unseen", role: "status", "aria-atomic": "true" });
+  const related = page.querySelector(".related") ?? h("div", { class: "related" });
+  const area = page.querySelector(":scope > .later") ?? h("div", { class: "later" });
+  if (!page.firstChild) {
+    page.append(h("h1", { class: "unseen" }));
+    area.append(document.querySelector("main .grid") ?? skeleton());
+    page.append(related, area, count);
+  }
+  page.firstChild.textContent = `Books for “${text}”`;
+  page.querySelector(".bar")?.remove();
+  if (me.comics) related.before(h("div", { class: "bar" }, choices("What to search", [["", "Books"], ["comics", "Comics"]], comics ? "comics" : "", (value) => go(here({ in: value }), true))));
+  if (comics) {
+    related.replaceChildren();
+    area.removeAttribute("aria-busy");
+    area.replaceChildren(later(api(`comics?q=${encodeURIComponent(text)}`), (books) =>
+      books.length ? grid(books) : empty("search", `Nothing found for “${text}”`, "Try the title or the publisher."), skeleton()));
+    return page;
+  }
+
+  search = new AbortController();
+  const { signal } = search;
+  const bar = document.querySelector("#search");
+  const start = performance.now();
+  activity = setTimeout(() => bar.setAttribute("aria-busy", "true"), 300);
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, Math.max(0, start + ms - performance.now())));
+  const ask = (phase) => api(`search/${phase}?q=${encodeURIComponent(text)}`, undefined, "GET", signal);
+  async function update() {
+    let shown = false;
+    try {
+      for (const [phase, after] of [["local", 0], ["quick", 150], ["full", 420]]) {
+        if (after) await wait(after);
+        if (signal.aborted) return;
+        const { books, links, complete } = await ask(phase);
+        if (signal.aborted) return;
+        if (books.length || complete || links.length && phase === "quick") {
+          showMatches(area, related, books, links, text);
+          shown = true;
+          clearTimeout(announcement);
+          announcement = setTimeout(() => { count.textContent = plural(books.length, "result"); }, complete ? 300 : 700);
+        }
+        if (complete) break;
+      }
+    } catch (error) {
+      if (!signal.aborted && !shown) {
+        related.replaceChildren();
+        area.replaceChildren(empty("triangle-alert", "Search failed", error.message));
+      }
+    } finally {
+      if (!signal.aborted) {
+        clearTimeout(activity);
+        bar.removeAttribute("aria-busy");
+        area.removeAttribute("aria-busy");
+      }
+    }
+  }
+  area.setAttribute("aria-busy", "true");
+  update();
   return page;
+}
+
+function showMatches(area, related, books, links, text) {
+  related.replaceChildren(...links.map(({ what, name, id }) => h("a", {
+    href: what === "series" ? `#/series/${encodeURIComponent(id)}?name=${encodeURIComponent(name)}` : `#/${what}/${encodeURIComponent(name)}`,
+  }, name, h("span", { class: "dim" }, `, ${what}`))));
+  if (!books.length) {
+    area.replaceChildren(...(links.length ? [] : [empty("search", `Nothing found for “${text}”`, "Try the title and the author's last name, or the ISBN.")]));
+    return;
+  }
+  const cards = area.querySelector(".grid");
+  if (!cards) return area.replaceChildren(grid(books));
+  const keep = new Map(books.map((book) => [book.id, book]));
+  for (const node of [...cards.children]) {
+    const book = keep.get(node.dataset.book);
+    if (!book) node.remove();
+    else {
+      node.querySelector("a").href = place(book);
+      keep.delete(book.id);
+    }
+  }
+  cards.removeAttribute("aria-busy");
+  for (const book of keep.values()) cards.append(card(book));
 }
 
 function skeleton() {
@@ -53,6 +144,8 @@ function skeleton() {
 }
 
 function shelves(query) {
+  const position = document.querySelector("main .results") && shelfPosition;
+  shelfPosition = 0;
   const order = query.order ?? "popular";
   const category = query.shelf ?? "";
   const names = h("nav", { class: "chips", "aria-label": "Categories" });

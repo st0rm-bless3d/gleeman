@@ -6,6 +6,8 @@ import json
 import logging
 import os
 import re
+import time
+from collections import deque
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Annotated, Any
@@ -19,7 +21,7 @@ from pydantic import BaseModel, Field
 
 from gleeman import AGENT, NAME, VERSION, notify
 from gleeman.accounts import Accounts, User
-from gleeman.catalog import Book, Catalog, key_of, load_cover, same_work
+from gleeman.catalog import Book, Catalog, key_of, links_for, load_cover, same_work
 from gleeman.comics import Comics
 from gleeman.config import Settings, Wrong
 from gleeman.desk import KINDS, OPEN, Desk
@@ -317,12 +319,67 @@ def create(program: Program, work: bool = True) -> FastAPI:
             found.append(book)
         return found
 
+    searches: dict[int, asyncio.Task[Any]] = {}
+    recent: dict[int, deque[float]] = {}
+
+    async def lookup(reader: int, request: Request, q: str, phase: str) -> Any:
+        """Cancel upstream HTTP calls when another search replaces this one or the browser leaves."""
+        async def work() -> Any:
+            if phase == "quick":
+                async with asyncio.timeout(2):
+                    return await catalog.quick(q)
+            await shelves.ready()
+            return await catalog.search(q)
+
+        now = time.monotonic()
+        times = recent.setdefault(reader, deque(maxlen=120))
+        if len(times) == times.maxlen and now - times[0] < 60:
+            raise HTTPException(429, "Give the catalogue a moment.")
+        times.append(now)
+        if previous := searches.get(reader):
+            previous.cancel()
+        task = searches[reader] = asyncio.create_task(work())
+        try:
+            while not task.done():
+                if await request.is_disconnected():
+                    task.cancel()
+                    break
+                await asyncio.wait([task], timeout=0.05)
+            if task.cancelled() or task.cancelling():
+                raise HTTPException(409, "The search has changed.")
+            return task.result()
+        finally:
+            if searches.get(reader) is task:
+                searches.pop(reader)
+            if not task.done():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
     @app.get("/api/search")
-    async def search(user: Member, q: str) -> list[Book]:
+    async def search(user: Member, request: Request, q: str) -> list[Book]:
         if len(q.strip()) < 2:
             return []
-        await shelves.ready()
-        return dress(await catalog.search(q), user)
+        return dress(await lookup(user["id"], request, q, "full"), user)
+
+    @app.get("/api/search/{phase}")
+    async def matches(user: Member, request: Request, phase: str, q: str) -> dict[str, Any]:
+        q = " ".join(q.split())[:200]
+        if phase not in ("local", "quick", "full"):
+            raise HTTPException(404, "Unknown search.")
+        if len(q) < 2:
+            return {"books": [], "links": [], "complete": True}
+        suggestions = catalog.cached_quick(q)
+        complete = catalog.cached(q)
+        if phase == "full" and complete is None:
+            complete = await lookup(user["id"], request, q, phase)
+        if complete is None and phase == "quick" and suggestions is None:
+            try:
+                suggestions = await lookup(user["id"], request, q, phase)
+            except (TimeoutError, httpx.HTTPError, ValueError, KeyError):
+                pass        # the full search can still answer
+        books = complete if complete is not None else catalog.known(q, shelves.books)
+        links = links_for(q, books, suggestions[1] if suggestions else [])
+        return {"books": dress(books, user), "links": links, "complete": complete is not None}
 
     @app.get("/api/shelves")
     async def names(_: Member) -> list[dict[str, str]]:

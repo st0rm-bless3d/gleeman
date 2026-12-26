@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import html
+import json
 import logging
 import math
 import re
+import time
+from collections.abc import Sequence
 from datetime import date, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import httpx
 
@@ -16,6 +20,9 @@ from gleeman.config import Settings
 from gleeman.releases import DRAMATIZED
 from gleeman.store import Store
 from gleeman.words import last_name, main_title, same_book, title_key, words
+
+if TYPE_CHECKING:
+    from gleeman.libraries import Owned
 
 log = logging.getLogger("gleeman.catalog")
 Book = dict[str, Any]
@@ -193,10 +200,64 @@ def merge(recordings: list[Book], works: list[Book]) -> list[Book]:
     return found
 
 
+def _fits(query: list[str], text: list[str]) -> bool:
+    return bool(query) and set(query[:-1]).issubset(text) and any(word.startswith(query[-1]) for word in text)
+
+
+def _terms(book: Book) -> list[str]:
+    people = [*book["authors"], *book["narrators"]]
+    for recording in book.get("recordings") or []:
+        people.extend(recording.get("narrators") or [])
+    return words(re.sub(r"\b[dl]['’](?=\w)", "", " ".join([book["title"], book["subtitle"], book["series"], *people]), flags=re.I))
+
+
+def links_for(text: str, books: list[Book], suggestions: Sequence[dict[str, str]] = ()) -> list[dict[str, str]]:
+    """Match a name on its own, even when the book has several readers."""
+    query = words(text)
+    links: dict[tuple[str, str], dict[str, str]] = {}
+
+    def add(what: str, name: str, identity: str = "") -> None:
+        parts = words(name)
+        if _fits(query, parts) and (what != "series" or re.fullmatch(r"[A-Z0-9]{10}", identity)):
+            links.setdefault((what, " ".join(parts)), {"what": what, "name": name, "id": identity or name})
+
+    for link in suggestions:
+        add(link["what"], link["name"], link["id"])
+    for book in books:
+        if book.get("series_id"):
+            add("series", book["series"], book["series_id"])
+        for author in book["authors"]:
+            add("author", author)
+        for recording in [book, *(book.get("recordings") or [])]:
+            for reader in recording.get("narrators") or []:
+                add("narrator", reader)
+    return sorted(links.values(), key=lambda link: words(link["name"]) != query)[:3]
+
+
+def _suggestions(result: dict[str, Any]) -> tuple[list[str], list[dict[str, str]]]:
+    asins: dict[str, None] = {}
+    links = []
+    for item in (result.get("model") or {}).get("items") or []:
+        row = item.get("model") or {}
+        kind = row.get("__component_type")
+        if kind == "AsinRow":
+            product = row.get("product_metadata") or {}
+            asin = product.get("asin") or ""
+            if not product.get("number_of_children") and product.get("author_name") and re.fullmatch(r"[A-Z0-9]{10}", asin):
+                asins[asin] = None
+        elif kind == "CollectionRowItem":
+            links.append({"what": "series", "name": (row.get("title") or {}).get("value") or "", "id": row.get("series_asin") or ""})
+        elif kind == "AuthorItemV2":
+            name = ((row.get("person_metadata") or {}).get("name") or {}).get("value") or ""
+            links.append({"what": "author", "name": name, "id": name})
+    return list(asins)[:50], links
+
+
 def _relevance(book: Book, query: list[str]) -> float:
     # Whoever looks for "dune" does not mean "Mémoires d'une jeune fille".
-    title, everything = words(book["title"]), words(re.sub(r"\b[dl]['’](?=\w)", "", " ".join([book["title"], book["subtitle"], book["series"], *book["authors"], *book["narrators"]]), flags=re.I))
-    covered = sum(any(word == other or len(word) > 3 and other.startswith(word) for other in everything) for word in query) / max(1, len(query))
+    title, everything = words(book["title"]), _terms(book)
+    covered = sum(any(word == other or (len(word) > 3 or index == len(query) - 1) and other.startswith(word) for other in everything)
+                  for index, word in enumerate(query)) / max(1, len(query))
     if covered < 0.6:
         return -1000
     asked = " ".join(query)
@@ -208,6 +269,9 @@ def _relevance(book: Book, query: list[str]) -> float:
 class Catalog:
     def __init__(self, http: httpx.AsyncClient, store: Store, settings: Settings):
         self.http, self.store, self.settings = http, store, settings
+        self._index: dict[str, list[str]] | None = None
+        self._library: Sequence[Owned] = ()
+        self._titles: list[list[str]] = []
 
     async def _json(self, url: str, **query: Any) -> dict[str, Any]:
         for again in (True, False):
@@ -246,15 +310,82 @@ class Catalog:
                     preview = {name: book[name] for name in ("authors", "title", "audiobook")}
                     self.store.keep("sample:" + edition["id"], preview | edition, 60 * 86400)
                 self.store.keep("book:" + book["id"], book, 60 * 86400)
+                if self._index is not None:
+                    self._index[book["id"]] = _terms(book)
         return books
+
+    def _key(self, source: str, text: str) -> str:
+        return f"{source}:{self.settings['books.region']}:{self.settings['books.language']}:{text.casefold()}"
+
+    def known(self, text: str, library: Sequence[Owned] = ()) -> list[Book]:
+        """Look up a prefix in the library and the books already seen, without waiting for either catalogue."""
+        if (answer := self.cached(text)) is not None:
+            return answer
+        query = words(text)
+        if self._index is None:
+            rows = self.store.db.execute("SELECT value FROM cache WHERE key GLOB 'book:[aw]:*' AND until > ?", (time.time(),))
+            self._index = {book["id"]: _terms(book) for (value,) in rows if (book := json.loads(value)).get("title")}
+        if self._library is not library:
+            self._library = library
+            self._titles = [words(" ".join([entry.title, *entry.authors])) for entry in library]
+        found: dict[str, Book] = {}
+        for identity, terms in self._index.items():
+            if _fits(query, terms) and (book := self.store.recall("book:" + identity)):
+                found.setdefault(key_of(book), book)
+                if len(found) == 40:
+                    break
+        for entry, terms in zip(library, self._titles, strict=True):
+            if len(found) >= 40:
+                break
+            if not _fits(query, terms):
+                continue
+            book = from_library({"key": "", "title": entry.title, "author_name": entry.authors}, self.settings["books.language"])
+            key = key_of(book)
+            if key in found:
+                continue
+            identity = "l:" + hashlib.sha256(key.encode()).hexdigest()[:24]
+            book.update(id=identity, asin=entry.asin, minutes=entry.minutes, audiobook=entry.kind == "audiobook")
+            found[key] = self.store.keep("book:" + identity, book, 3600)
+        return sorted(found.values(), key=lambda book: _relevance(book, query), reverse=True)[:12]
+
+    def cached_quick(self, text: str) -> tuple[list[Book], list[dict[str, str]]] | None:
+        known = self.store.recall(self._key("quick", " ".join(text.split())[:200]))
+        return (known[0], known[1]) if known is not None else None
+
+    async def quick(self, text: str) -> tuple[list[Book], list[dict[str, str]]]:
+        """Fetch all suggested books together, including their readers."""
+        text = " ".join(text.split())[:200]
+        if (known := self.cached_quick(text)) is not None:
+            return known
+        host = AUDIBLE[self.settings["books.region"]]
+        answer = await self._json(f"https://api.audible.{host}/1.0/searchsuggestions", key_strokes=text, site_variant="desktop")
+        asins, suggestions = _suggestions(answer)
+        query = words(text)
+        recordings = {asin: book for asin in asins if (book := self.store.recall("book:a:" + asin)) and "sample_url" in book and book["language"] == self.settings["books.language"]}
+        missing = [asin for asin in asins if asin not in recordings]
+        if missing:
+            fresh = await self._recordings(asins=",".join(missing))
+            recordings.update({book["asin"]: book for book in fresh})
+        books = merge([recordings[asin] for asin in asins if asin in recordings and _fits(query, _terms(recordings[asin]))], [])
+        self._remember(books)
+        links = links_for(text, books, suggestions)
+        self.store.keep(self._key("quick", text), [books, links], 6 * 3600)
+        return books, links
+
+    @staticmethod
+    def _query(text: str) -> str:
+        # The catalogues know "J. K. Rowling" and not "jk rowling".
+        return re.sub(r"\b(?!(?:dr|mr|ms|st|vs|tv|cd|nd|rd|th)\b)([b-df-hj-np-tv-z])([b-df-hj-np-tv-z])\b(?=\s+\w{3})", r"\1. \2.", " ".join(text.split())[:200], flags=re.I)
+
+    def cached(self, text: str) -> list[Book] | None:
+        return self.store.recall(self._key("search:3", self._query(text)))
 
     async def search(self, text: str) -> list[Book]:
         """The best matches first. One source may fail; when both do, the error reaches the caller."""
-        # The catalogues know "J. K. Rowling" and not "jk rowling".
-        text = re.sub(r"\b(?!(?:dr|mr|ms|st|vs|tv|cd|nd|rd|th)\b)([b-df-hj-np-tv-z])([b-df-hj-np-tv-z])\b(?=\s+\w{3})", r"\1. \2.", re.sub(r"\s+", " ", text).strip()[:200], flags=re.I)
+        text = self._query(text)
         isbn = re.sub(r"[-\s]", "", text)
         isbn = isbn if re.fullmatch(r"97[89]\d{10}|\d{9}[\dXx]", isbn) else ""
-        key = f"search:2:{self.settings['books.region']}:{self.settings['books.language']}:{text.lower()}"
+        key = self._key("search:3", text)
         if (known := self.store.recall(key)) is not None:
             return known
         answers = await asyncio.gather(self._recordings(keywords=text, num_results=40, products_sort_by="Relevance"), self._works(f"isbn:{isbn}" if isbn else text), return_exceptions=True)
@@ -276,17 +407,19 @@ class Catalog:
             if len(books) > 1 and max(score for score, _ in scored) > 90:
                 # Beside a well-known book, records that nobody has read are mistakes and copies.
                 books = [book for book in books if book["ratings"] or book.get("readers", 0) > 4 or book.get("editions", 0) > 3]
-            books = merge(books, await self._missing_recordings(books[:12]))
+            # One title lookup can fill an ebook hit. Avoid asking once per edition, copy or partial match.
+            if books and not books[0]["audiobook"] and books[0]["authors"]:
+                book = books[0]
+                try:
+                    found = await self._recordings(title=main_title(book["title"]), author=book["authors"][0], num_results=10)
+                    books = merge(books, [other for other in found if same_work(book, other)])
+                except (httpx.HTTPError, ValueError):
+                    pass
+            quick = self.cached_quick(text)
+            for book in [*(quick[0] if quick else []), *self.known(text)]:
+                if not any(same_work(book, other) for other in books):
+                    books.append(book)
         return self.store.keep(key, self._remember(books), 6 * 3600 if len(lists) == 2 else 300)
-
-    async def _missing_recordings(self, books: list[Book]) -> list[Book]:
-        """The first search shows only the best-known recordings of an author, so ask for the others by name."""
-        async def ask(book: Book) -> list[Book]:
-            found = await self._recordings(title=main_title(book["title"]), author=book["authors"][0], num_results=10)
-            return [other for other in found if same_work(book, other)]
-        without = [book for book in books if not book["audiobook"] and book["authors"] and (book.get("readers", 0) > 10 or len(books) < 4)]
-        answers = await asyncio.gather(*(ask(book) for book in without), return_exceptions=True)
-        return [book for answer in answers if not isinstance(answer, BaseException) for book in answer]
 
     async def book(self, identity: str) -> Book | None:
         """One book by its id, with its description."""
@@ -318,7 +451,7 @@ class Catalog:
         if saved := self.store.recall("sample:" + identity):
             return dict(saved)
         book = await self.book(identity)
-        if book and book.get("audiobook") and "sample_url" not in book:
+        if book and book.get("audiobook") and identity.startswith("a:") and "sample_url" not in book:
             # A link saved before the catalogue included samples.
             item = (await self._audible("products/" + book["asin"])).get("product") or {}
             if item.get("title"):
@@ -379,6 +512,24 @@ class Catalog:
         today = date.today().isoformat()
         books.sort(key=lambda book: (0, book["released"], 0) if book["released"] > today else (1, "", -book["ratings"]))
         return self.store.keep(key, self._remember(books), 86400)
+
+    async def by_narrator(self, name: str) -> list[Book]:
+        """Recent and forthcoming recordings that credit this reader."""
+        wanted = words(name)
+        if not wanted:
+            return []
+        key = self._key("narrator", " ".join(wanted))
+        if (known := self.store.recall(key)) is not None:
+            return known
+        found: list[Book] = []
+        for page in range(2):
+            items = (await self._audible(narrator=name, num_results=50, products_sort_by="-ReleaseDate", page=page)).get("products") or []
+            found.extend(from_audible(item) for item in items if item.get("title") and _wanted_recording(item, self.settings["books.language"])
+                         and any(words(reader["name"]) == wanted for reader in item.get("narrators") or []))
+            if len(items) < 50:
+                break
+        books = sorted(found, key=lambda book: book["released"], reverse=True)
+        return self.store.keep(key, books, 86400)
 
     async def shelves(self) -> list[dict[str, str]]:
         """The names of the shelves on the first page."""

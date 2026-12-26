@@ -641,3 +641,11 @@ async def test_follow_nothing(program, ada):
         await program.desk.follow(ada, "author", "Nobody", "", ["ebook"])
     with pytest.raises(Wrong, match="Follow an author or a series"):
         await program.desk.follow(ada, "genre", "Horror", "", ["ebook"])
+
+
+async def test_a_release_must_come_through_the_configured_source(program, world, ada):
+    (row,) = await program.desk.ask(ada, WORLDS, ["audiobook"])
+    release = dict(protocol="usenet", link="http://elsewhere.example/download", name="Sky", size=20, indexer="News")
+    previous = len(world.calls)
+    assert not await program.desk._grab(row, release)
+    assert len(world.calls) == previous

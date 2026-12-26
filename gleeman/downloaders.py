@@ -84,14 +84,20 @@ def magnet_hash(link: str) -> str:
     return text.lower() if len(text) == 40 else base64.b32decode(text.upper()).hex()
 
 
-async def fetch(http: httpx.AsyncClient, link: str, protocol: str, name: str) -> Parcel:
+async def fetch(http: httpx.AsyncClient, link: str, protocol: str, name: str, source: str) -> Parcel:
     """Load a release's file. Prowlarr answers some links with a redirect to a magnet link. Raises Gone when another try makes no sense, and Trouble when it does."""
     try:
+        base = httpx.URL(source)
         async with asyncio.timeout(PATIENCE):     # every search waits for this
             for _ in range(6):
-                if link.startswith("magnet:"):
+                if protocol == "torrent" and link.startswith("magnet:"):
                     return Parcel("magnet", name, link=link, hash=magnet_hash(link))
-                async with http.stream("GET", link, timeout=httpx.Timeout(20, read=150), follow_redirects=False) as answer:
+                url = httpx.URL(link)
+                if url.userinfo or url.scheme not in ("http", "https") or (url.scheme, url.netloc) != (base.scheme, base.netloc):
+                    raise Gone("The download address is outside Prowlarr.")
+                if not url.path.startswith(base.path.rstrip("/") + "/") or ".." in url.path.split("/"):
+                    raise Gone("The download address is outside Prowlarr.")
+                async with http.stream("GET", url, timeout=httpx.Timeout(20, read=150), follow_redirects=False) as answer:
                     if answer.is_redirect:
                         link = urljoin(link, answer.headers["location"])
                         _ = urlsplit(link).port    # raises for an address that no connection can go to
@@ -99,11 +105,12 @@ async def fetch(http: httpx.AsyncClient, link: str, protocol: str, name: str) ->
                     if answer.status_code in (404, 410):
                         raise Gone("The source does not have it any more.")
                     answer.raise_for_status()
-                    data = b""
+                    content = bytearray()
                     async for part in answer.aiter_bytes():
-                        data += part
-                        if len(data) > LARGEST:
+                        if len(content) + len(part) > LARGEST:
                             raise Gone("The source sent a file that is far too large.")
+                        content.extend(part)
+                    data = bytes(content)
                 if protocol == "torrent":
                     return Parcel("torrent", name, data=data, hash=torrent_hash(data))
                 if b"<nzb" not in data[:4000]:

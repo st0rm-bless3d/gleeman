@@ -157,7 +157,7 @@ def test_a_torrent_file_that_would_be_read_for_ever():
 async def test_sources_that_send_something_else(answer, problem, text):
     async with httpx.AsyncClient(transport=httpx.MockTransport(lambda request: answer)) as http:
         with pytest.raises(problem, match=text) as caught:
-            await fetch(http, "http://source/download", "usenet", "Emma")
+            await fetch(http, "http://source/download", "usenet", "Emma", "http://source")
     assert type(caught.value) is problem
 
 
@@ -171,11 +171,26 @@ async def test_a_source_that_sends_without_end(monkeypatch):
             yield b"<"
     async with httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(200, content=drip()))) as http:
         with pytest.raises(Trouble, match="did not answer in time"):
-            await fetch(http, "http://source/download", "usenet", "Emma")
+            await fetch(http, "http://source/download", "usenet", "Emma", "http://source")
 
 
 async def test_a_redirect_to_a_magnet_link():
     link = "magnet:?xt=urn:btih:" + "ab" * 20
     async with httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(301, headers={"location": link}))) as http:
-        parcel = await fetch(http, "http://source/download", "torrent", "Emma")
+        parcel = await fetch(http, "http://source/download", "torrent", "Emma", "http://source")
     assert (parcel.kind, parcel.link, parcel.hash) == ("magnet", link, "ab" * 20)
+
+
+async def test_release_redirects_stay_with_the_source():
+    calls = []
+
+    def respond(request):
+        calls.append(request.url.host)
+        if len(calls) == 1:
+            return httpx.Response(302, headers={"location": "http://elsewhere.example/download"})
+        return httpx.Response(200, content=media.nzb("Test"))
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        with pytest.raises(Gone):
+            await fetch(http, "http://source/download", "usenet", "Test", "http://source")
+    assert calls == ["source"]

@@ -299,7 +299,7 @@ class Desk:
     async def _grab(self, row: dict[str, Any], release: dict[str, Any]) -> bool:
         number, protocol = row["id"], release["protocol"]
         try:
-            parcel = await fetch(self.http, release["link"], protocol, release["name"])
+            parcel = await fetch(self.http, release["link"], protocol, release["name"], self.settings["prowlarr.url"])
         except Trouble as error:
             if isinstance(error, Gone):
                 self.refuse(number, release["name"], release["size"], str(error))

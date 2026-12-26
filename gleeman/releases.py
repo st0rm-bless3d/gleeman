@@ -385,7 +385,6 @@ def _judge_sound(result: Verdict, wanted: Wanted, preferences: Preferences, tidy
         result.reason = "another narrator"
         return
     if voice:
-        result.notes.append("chosen narrator")
         result.score += 80
     if not wanted.dramatized and not preferences.dramatized and DRAMATIZED.search(tidy) and not DRAMATIZED.search(wanted.title):
         result.reason = "a dramatization"

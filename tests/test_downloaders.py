@@ -181,19 +181,32 @@ async def test_a_redirect_to_a_magnet_link():
     assert (parcel.kind, parcel.link, parcel.hash) == ("magnet", link, "ab" * 20)
 
 
-async def test_release_redirects_stay_with_the_source():
+@pytest.mark.parametrize("protocol, address, works", [
+    ("usenet", "93.184.215.14", True), ("usenet", "192.168.1.1", False), ("usenet", "127.0.0.1", False), ("torrent", "93.184.215.14", False)])
+async def test_redirects_away_from_prowlarr(monkeypatch, protocol, address, works):
+    """Prowlarr sends us to the Usenet site itself, unless it is told to load the file for us."""
     calls = []
 
     def respond(request):
         calls.append(request.url.host)
-        if len(calls) == 1:
-            return httpx.Response(302, headers={"location": "http://elsewhere.example/download"})
-        return httpx.Response(200, content=media.nzb("Test"))
+        return httpx.Response(200, content=media.nzb("Test")) if len(calls) > 1 else httpx.Response(302, headers={"location": "https://site.example/api?t=get"})
 
+    async def lookup(*_, **__):
+        return [(2, 1, 6, "", (address, 443))]
+    monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", lookup)
     async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as http:
+        if works:
+            assert (await fetch(http, "http://source/download", protocol, "Test", "http://source")).kind == "nzb"
+        else:
+            with pytest.raises(Gone):
+                await fetch(http, "http://source/download", protocol, "Test", "http://source")
+    assert calls == (["source", "site.example"] if works else ["source"])
+
+
+async def test_a_release_address_that_never_was_prowlarrs():
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(200, content=media.nzb("Test")))) as http:
         with pytest.raises(Gone):
-            await fetch(http, "http://source/download", "usenet", "Test", "http://source")
-    assert calls == ["source"]
+            await fetch(http, "https://site.example/download", "usenet", "Test", "http://source")
 
 
 async def test_untrusted_download_paths(program, world):

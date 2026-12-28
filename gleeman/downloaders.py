@@ -5,9 +5,11 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import ipaddress
 import json
 import re
 import shutil
+import socket
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -92,18 +94,30 @@ def magnet_hash(link: str) -> str:
     return text.lower() if len(text) == 40 else base64.b32decode(text.upper()).hex()
 
 
+async def _public(url: httpx.URL) -> bool:
+    """Whether a name leads to the internet, and not to a device at home."""
+    try:
+        found = await asyncio.get_running_loop().getaddrinfo(url.host, url.port or url.scheme, type=socket.SOCK_STREAM)
+    except OSError:
+        raise Trouble("The source cannot be reached.") from None
+    return all(ipaddress.ip_address(entry[4][0]).is_global for entry in found)
+
+
 async def fetch(http: httpx.AsyncClient, link: str, protocol: str, name: str, source: str) -> Parcel:
-    """Load a release's file. Prowlarr answers some links with a redirect to a magnet link. Raises Gone when another try makes no sense, and Trouble when it does."""
+    """Load a release's file. Prowlarr answers some links with a redirect to a magnet link or to a Usenet site. Raises Gone when another try makes no sense, and Trouble when it does."""
     try:
         base = httpx.URL(source)
         async with asyncio.timeout(PATIENCE):     # every search waits for this
-            for _ in range(6):
+            for hops in range(6):
                 if protocol == "torrent" and link.startswith("magnet:"):
                     return Parcel("magnet", name, link=link, hash=magnet_hash(link))
                 url = httpx.URL(link)
-                if url.userinfo or url.scheme not in ("http", "https") or (url.scheme, url.netloc) != (base.scheme, base.netloc):
+                if url.userinfo or url.scheme not in ("http", "https"):
                     raise Gone("The download address is outside Prowlarr.")
-                if not url.path.startswith(base.path.rstrip("/") + "/") or ".." in url.path.split("/"):
+                if (url.scheme, url.netloc) == (base.scheme, base.netloc):
+                    if not url.path.startswith(base.path.rstrip("/") + "/") or ".." in url.path.split("/"):
+                        raise Gone("The download address is outside Prowlarr.")
+                elif protocol != "usenet" or not hops or not await _public(url):      # Prowlarr sends us to the Usenet site itself. A torrent site would see the address of this house.
                     raise Gone("The download address is outside Prowlarr.")
                 async with http.stream("GET", url, timeout=httpx.Timeout(20, read=150), follow_redirects=False) as answer:
                     if answer.is_redirect:

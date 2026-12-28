@@ -404,7 +404,8 @@ class Desk:
         elif grab["protocol"] == "torrent":
             still = now - grab["moved"]
             others = [choice for choice in self._choices(number) if (choice["name"], choice["size"]) != (grab["name"], grab["size"])]
-            if others and still > 60 * self.settings["releases.patience"] * (1 if state.progress < 0.5 else 6):
+            worth = state.progress >= 0.5 and grab["size"] > 50_000_000        # a small book is loaded again in seconds
+            if others and still > 60 * self.settings["releases.patience"] * (6 if worth else 1):
                 await self._next(grab, f"nobody shares it (no progress for {still / 60:.0f} minutes)")
             elif still > 3 * DAY:       # nothing else is there, so it may take its time
                 await self._next(grab, "nobody shared it for three days")

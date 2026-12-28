@@ -17,6 +17,8 @@ Book requests for a household: ebooks, audiobooks and comics.
 
 ## New in 1.2.0
 
+1.2.1 loads Usenet files again when Prowlarr redirects to the site, and gives up sooner on a small torrent that stands still.
+
 - Results appear while you type a title, author, series or narrator.
 - Tap play on a cover to hear the narrator. Open the book to compare recordings and ask for the one you like: Gleeman looks for that narrator and checks the running time after the download. Samples come from Audible or Apple through your server and are not saved.
 - Tap a narrator to see their recordings. **Follow** sends one message on the day something new comes out. Recordings with more than five readers are skipped.
